@@ -1961,6 +1961,14 @@ init();
  $('fd-copyall').onclick=async()=>{const all=read();if(!all.length){msg('Belum ada masukan tersimpan.');return}try{await navigator.clipboard.writeText(all.map(compose).join('\n\n----\n\n'));msg(all.length+' masukan disalin.')}catch(e){msg('Gagal menyalin; coba lagi.')}};
 })();
 </script>
+<script id="wos-sync-tools">
+// Antrean kirim: baris yang sama (tab + id) cukup dikirim sekali dengan isi terbaru. PENGAJUAN tidak dipadatkan (urutan keputusan penting).
+window.wosQ={compact:function(q){var at={},out=[],changed=false,i,x,id,k,p,qid;for(i=0;i<q.length;i++){x=q[i];id=x&&(x.a==='delete'?x.id:x.a==='append'&&x.row?x.row.id:null);if(!id||x.tab==='PENGAJUAN'){out.push(x);continue}k=x.tab+'|'+id;if(at[k]===undefined){at[k]=out.length;out.push(x);continue}changed=true;p=out[at[k]];qid=Date.now().toString(36)+Math.random().toString(36).slice(2,9);
+ // qid selalu baru: bila baris lama sedang dalam pengiriman, penghapusan antrean tidak membuang isi terbaru
+ out[at[k]]=x.a==='delete'?{a:'delete',tab:x.tab,id:id,qid:qid}:{a:'append',tab:x.tab,row:p.a==='append'?Object.assign({},p.row,x.row):x.row,qid:qid}}return changed?out:q},
+ backoff:function(cap){var n=0,next=0;return{wait:function(){return !window.__wosForce&&!window.__fullPull&&Date.now()<next},ok:function(){n=0;next=0},fail:function(){n++;next=Date.now()+Math.min(cap,4000*Math.pow(2,n-1))*(0.7+Math.random()*0.6)},reset:function(){next=0}}}};
+window.addEventListener('online',function(){window.__wosForce=1;setTimeout(function(){window.__wosForce=0},3000)});
+</script>
 <script src="sheets-config.js"></script>
 <style>#st-chip{position:fixed;left:12px;bottom:14px;z-index:9990;background:#fff;color:#555;border:1px solid #ddd;border-radius:999px;padding:4px 10px;font-size:11px;display:none}#st-chip.on{display:block}</style>
 <script>
@@ -1972,33 +1980,42 @@ init();
  const cfg=()=>{const o=rj(CK,null);const g=window.WOS_SHEETS||{};return{url:(o&&o.url)||g.url||DEF_URL,token:(o&&o.token)||g.token||DEF_TOKEN}};
  const on=()=>!!cfg().url;
  const raw=Storage.prototype.setItem;let merging=false,busy=false,busyAt=0,state='off',lastErr='';
- const queue=()=>rj(QK,[]),saveQ=q=>{try{raw.call(localStorage,QK,JSON.stringify(q.slice(-3000)))}catch(e){}};
+ const queue=()=>rj(QK,[]),saveQ=q=>{try{raw.call(localStorage,QK,JSON.stringify(q.slice(-6000)))}catch(e){}};
+ const qBack=window.wosQ.backoff(20000),rBack=window.wosQ.backoff(180000);
  const dayWita=d=>new Date((d||new Date()).getTime()+WITA).toISOString().slice(0,10);
- const pdC={t:0,v:2};function pd(){if(window.__fullPull)return 7;if(Date.now()-pdC.t<5000)return pdC.v;pdC.t=Date.now();pdC.v=2;try{const lvl=sessionStorage.getItem('wos-session-v1');if(lvl==='supervisor'||lvl==='manager'){const n=Math.round((Date.parse(dayWita(new Date()))-Date.parse('2026-10-23'))/864e5);pdC.v=Math.max(2,Math.min(40,n+1))}}catch(e){}try{if(sessionStorage.getItem('wos-session-v1')==='hrd'&&Date.now()-(window.__wideAt||0)>600000){window.__wideAt=Date.now();pdC.v=40}}catch(e){}return pdC.v}
+ let cycDays=0,wideAt=0,pulling=0,lastPullAt=0;
+ function pd(){if(window.__fullPull)return 7;return cycDays||2}
+ // rentang lebar (riwayat sejak go-live) untuk SPV/Manager/HRD cukup saat pertama dan tiap 15 menit; selain itu 2 hari
+ function planDays(){let v=2;try{const l=sessionStorage.getItem('wos-session-v1');if((l==='supervisor'||l==='manager'||l==='hrd')&&Date.now()-wideAt>900000){const n=Math.round((Date.parse(dayWita(new Date()))-Date.parse('2026-10-23'))/864e5);v=Math.max(2,Math.min(40,n+1))}}catch(e){}return v}
  const rid=r=>(r.code+'-'+r.day+'-'+r.action).replace(/\s+/g,'_');
  const rkey=r=>r.code+'|'+r.day+'|'+r.action;
  const chip=document.createElement('div');chip.id='st-chip';chip.style.cursor='pointer';chip.title='Ketuk untuk memeriksa koneksi';document.body.append(chip);
  chip.onclick=async()=>{chip.textContent='Memeriksa koneksi…';let t='';try{t=await window.WOSStore.test()}catch(e){t='Gagal: '+e.message}window.__fullPull=1;try{await window.WOSStore.flush();await window.WOSStore.pull()}catch(e){}window.__fullPull=0;const s=window.WOSStore.status();alert('Koneksi Google Sheets: '+t+'\nAntrean kirim: '+s.queued+(s.lastErr?'\nKesalahan terakhir: '+s.lastErr:'')+'\nBila antrean tidak berkurang, periksa sinyal internet lalu muat ulang halaman.');paint()};
  function paint(){const n=queue().length;chip.className=on()&&sessionStorage.getItem('wos-session-code')?'on':'';chip.textContent=state==='err'?'Sheets: gagal ('+n+' antri)':n?'Sheets: mengirim '+n+'…':'Sheets: tersambung'}
-  async function call(body,get){const c=cfg();if(get&&body.action==='list'&&window.__mc){const k=body.tab+'|'+(body.from||'')+'|'+(body.to||'');if(window.__mc[k])return{ok:true,rows:window.__mc[k]}}const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),body.action==='photo'?180000:30000);try{if(get){const r=await fetch(c.url+(c.url.includes('?')?'&':'?')+new URLSearchParams(Object.assign({token:c.token},body)),{signal:ac.signal});return await r.json()}
+  async function call(body,get){const c=cfg();if(get&&body.action==='list'&&window.__mc){const k=body.tab+'|'+(body.from||'')+'|'+(body.to||'');if(window.__mc[k])return{ok:true,rows:window.__mc[k]}}const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),body.action==='photo'?180000:60000);try{if(get){const r=await fetch(c.url+(c.url.includes('?')?'&':'?')+new URLSearchParams(Object.assign({token:c.token},body)),{signal:ac.signal});return await r.json()}
   const r=await fetch(c.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(Object.assign({token:c.token},body)),signal:ac.signal});return await r.json()}catch(e){if(e&&e.name==='AbortError')throw new Error('koneksi lambat, akan dicoba lagi');throw e}finally{clearTimeout(tm)}}
- async function flush(){if(!on()||(busy&&Date.now()-busyAt<90000)||!navigator.onLine)return;let q=queue();if(!q.length){paint();return}busy=true;busyAt=Date.now();
+ async function flush(){if(!on()||(busy&&Date.now()-busyAt<90000)||!navigator.onLine||qBack.wait())return;let q=queue();if(!q.length){paint();return}busy=true;busyAt=Date.now();
   let rots=0;const rot=(msg,idx)=>{q=queue();const b=q.splice(idx||0,1)[0];if(!b)return;b.tries=(b.tries||0)+1;lastErr=String(msg);if(b.tries<8||b.a!=='photo')q.push(b);saveQ(q);if(++rots>q.length+2)throw new Error(msg)};
   const dropAt=ids=>{const gone=new Set(ids.map(i=>q[i]&&q[i].qid).filter(Boolean));q=queue().filter(x=>!gone.has(x.qid));saveQ(q)};
   try{while(q.length){
+    busyAt=Date.now();{const c=window.wosQ.compact(q);if(c!==q){q=c;saveQ(q)}}
     if(q.some(x=>!x.qid)){q.forEach(x=>{if(!x.qid)x.qid=Date.now().toString(36)+Math.random().toString(36).slice(2,9)});saveQ(q)}
     // presensi dan data biasa lebih dulu (maks 15 sekali kirim); foto/video diunggah sesudahnya agar tidak menahan check-in
     // presensi didahulukan: tidak boleh menunggu antrean data lain (task, role, dll) di belakangnya
     const lead=[];for(let i=0;i<q.length&&lead.length<15;i++)if(q[i].a==='append'&&q[i].tab==='ATTENDANCE')lead.push(i);
+    for(let i=0;i<q.length&&lead.length<15;i++)if(q[i].a!=='photo'&&q[i].tab==='PENGAJUAN'&&!lead.includes(i))lead.push(i);
     for(let i=0;i<q.length&&lead.length<15;i++)if(q[i].a!=='photo'&&!lead.includes(i))lead.push(i);
     if(lead.length){
-     if(lead.length>1){let ok=false;try{const r=await call({action:'batch',ops:lead.map(i=>q[i]).map(x=>x.a==='delete'?{action:'delete',tab:x.tab,id:x.id}:{action:'append',tab:x.tab,row:x.row})});ok=!!(r&&r.ok)}catch(e){ok=false}
-      if(ok){dropAt(lead);q=queue();continue}}
+     if(lead.length>1){
+      // server sibuk atau koneksi putus: berhenti dulu (jangan menambah beban dengan kirim satu per satu)
+      const r=await call({action:'batch',ops:lead.map(i=>q[i]).map(x=>x.a==='delete'?{action:'delete',tab:x.tab,id:x.id}:{action:'append',tab:x.tab,row:x.row})});
+      if(r&&r.ok){dropAt(lead);q=queue();continue}
+      if(/lock|timeout|timed out|too many|service|quota|exceeded/i.test(String(r&&r.error)))throw new Error(r.error)}
      const idx=lead[0],it=q[idx];const r=await call({action:it.a,tab:it.tab,row:it.row,id:it.id});if(!r.ok){rot(r.error,idx);q=queue();continue}dropAt([idx]);q=queue();continue}
     const it=q[0];
     if(it.a==='photo'){const r=await call({action:'photo',data:it.data,mime:it.mime||'image/jpeg',name:it.name,date:it.date,kategori:it.kategori});if(!r.ok){rot(r.error);q=queue();continue}q=queue();q.shift();if(it.rowId&&!it.field){const apm2=rj('wos-att-photo-v1',{});apm2[it.rowId]=r.file_id;try{raw.call(localStorage,'wos-att-photo-v1',JSON.stringify(apm2))}catch(e){}}const url='https://drive.google.com/thumbnail?id='+r.file_id+'&sz=w800';if(it.field==='json:photo'){const pm=rj('wos-photo-map-v1',{});pm[it.rowId]=url;try{raw.call(localStorage,'wos-photo-map-v1',JSON.stringify(pm))}catch(e){}}let hit=false;q.forEach(x=>{if(x.a==='append'&&x.row.id===it.rowId){hit=true;if(it.field==='json:photo'){try{const c=JSON.parse(x.row.catatan||'{}');c.photo=url;x.row.catatan=JSON.stringify(c)}catch(e){}}else x.row.foto_id=r.file_id}});if(!hit&&it.row&&!it.field)q.push({a:'append',tab:'ATTENDANCE',row:Object.assign({},it.row,{foto_id:r.file_id})});saveQ(q);if(it.field==='foto_profil')fotoDone(it.code,r.file_id);}
     q=queue()}
-   state='ok';lastErr=''}catch(e){state='err';lastErr=String(e&&e.message||e)}
+   state='ok';lastErr='';qBack.ok()}catch(e){state='err';lastErr=String(e&&e.message||e);qBack.fail()}
   busy=false;paint()}
 
  function shrink(url,cb){const im=new Image();im.onload=()=>{const s=Math.min(1,720/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=Math.round(im.width*s);c.height=Math.round(im.height*s);c.getContext('2d').drawImage(im,0,0,c.width,c.height);cb(c.toDataURL('image/jpeg',.72).split(',')[1])};im.onerror=()=>cb(null);im.src=url}
@@ -2025,7 +2042,7 @@ init();
   const tick2=()=>{if(closed)return;el.style.background='#b3261e';el.innerHTML='Masih belum terkirim. Pindah ke tempat bersinyal dan buka aplikasi ini lagi sampai tulisan Sheets: tersambung.<br><button id="wos-ack-x2" style="margin-top:8px;padding:6px 12px;border-radius:8px;border:0">Tutup</button>';document.getElementById('wos-ack-x2').onclick=()=>{closed=true;el.remove()}};
   tick()}
  // kirim sisa antrean saat aplikasi disembunyikan atau ditutup (keepalive)
- function sendBeaconFlush(){try{const q=queue(),ops=[];for(const x of q){if(x.a==='photo')break;if(ops.length>=15)break;ops.push(x.a==='delete'?{action:'delete',tab:x.tab,id:x.id}:{action:'append',tab:x.tab,row:x.row})}if(!ops.length||!on())return;const c=cfg();fetch(c.url,{method:'POST',keepalive:true,headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({token:c.token,action:'batch',ops})}).catch(()=>{})}catch(e){}}
+ function sendBeaconFlush(){try{const q=queue(),ops=[];for(const x of q){if(ops.length>=15)break;if(x.a==='photo'||(x.tab!=='ATTENDANCE'&&x.tab!=='PENGAJUAN'))continue;ops.push(x.a==='delete'?{action:'delete',tab:x.tab,id:x.id}:{action:'append',tab:x.tab,row:x.row})}if(!ops.length||!on())return;const c=cfg();fetch(c.url,{method:'POST',keepalive:true,headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({token:c.token,action:'batch',ops})}).catch(()=>{})}catch(e){}}
  document.addEventListener('visibilitychange',()=>{if(document.hidden)sendBeaconFlush()});window.addEventListener('pagehide',sendBeaconFlush);window.addEventListener('pageshow',()=>{flush()});window.addEventListener('focus',()=>{flush()});
  // tangkap perubahan Attendance lokal
  let seen=new Set(rj(AK,[]).map(rkey));
@@ -2061,7 +2078,14 @@ init();
   if(!pending('DRM')&&window.__wosDrmApply){const r=await call({action:'list',tab:'DRM',from:d,to:d},true);if(r.ok){const list=r.rows.filter(x=>x.status==='yes'||x.status==='no').map(x=>({id:x.id,day:x.tanggal,code:x.kode_staf,drm:x.status,by:x.ditandai_oleh}));list.forEach(x=>drmSeen[x.id]=x.drm);merging=true;try{await window.__wosDrmApply(list)}finally{merging=false}}}}
  // ambil Attendance dari sheet (lintas perangkat)
  async function pull(){if(!on()||document.hidden||!sessionStorage.getItem('wos-session-code'))return;
-  try{window.__mc=null;try{const t0=new Date(),f2=dayWita(new Date(t0.getTime()-864e5*pd())),d0=dayWita(t0),m=await call({action:'multi',q:['ATTENDANCE:'+f2+':'+d0,'ROLE_HARIAN:'+d0+':'+d0,'TASK:'+d0+':'+d0,'DRM:'+d0+':'+d0,'KOMPENSASI_OUT:'+d0+':'+d0,'LAPORAN_5R:'+f2+':'+d0,'PENGAJUAN::'].join(',')},true);if(m&&m.ok)window.__mc=m.data}catch(e){window.__mc=null}
+  const forced=!!(window.__fullPull||window.__wosForce);
+  if(pulling&&Date.now()-pulling<150000)return;if(!forced&&(rBack.wait()||Date.now()-lastPullAt<40000))return;
+  pulling=lastPullAt=Date.now();cycDays=planDays();
+  try{await pullRun()}finally{if(cycDays>2&&state!=='err')wideAt=Date.now();cycDays=0;pulling=0}}
+ async function pullRun(){
+  try{window.__mc=null;{const t0=new Date(),f2=dayWita(new Date(t0.getTime()-864e5*pd())),d0=dayWita(t0),cf=cpCut(),m=await call({action:'multi',q:['ATTENDANCE:'+f2+':'+d0,'ROLE_HARIAN:'+d0+':'+d0,'TASK:'+d0+':'+d0,'DRM:'+d0+':'+d0,'KOMPENSASI_OUT:'+d0+':'+d0,'LAPORAN_5R:'+f2+':'+d0,'PENGAJUAN::','KARYAWAN_STATUS::','SPL::','COMPLIANCE_HARI:'+cf+':'+d0,'COMPLIANCE_EVENT:'+cf+':'+d0].join(',')},true);
+   // gagal: jangan lanjut menarik tab satu per satu (itu yang menumpuk beban server); coba lagi dengan jeda
+   if(!m||!m.ok)throw new Error((m&&m.error)||'server sibuk');window.__mc=m.data}
   const t=new Date(),from=dayWita(new Date(t.getTime()-864e5*pd())),r=await call({action:'list',tab:'ATTENDANCE',from,to:dayWita(t)},true);if(!r.ok)throw new Error(r.error);
    const local=rj(AK,[]),have=new Set(local.map(rkey));let add=0;const apm=rj('wos-att-photo-v1',{});let apmCh=false;
    r.rows.forEach(x=>{if(x.foto_id&&apm[x.id]!==x.foto_id){apm[x.id]=x.foto_id;apmCh=true}const row={code:x.kode_staf,action:x.aksi,day:x.tanggal,at:x.waktu_iso};if(x.simulasi==='hapus'){const i=local.findIndex(l=>rkey(l)===rkey(row));if(i>=0){local.splice(i,1);add++}have.delete(rkey(row));seen.add(rkey(row));return}if(row.code&&row.action&&row.day&&have.has(rkey(row))&&/^koreksi/.test(x.perangkat||'')){const li=local.findIndex(l=>rkey(l)===rkey(row));if(li>=0&&local[li].at!==row.at){local[li].at=row.at;local[li].manual=true;add++}}if(row.code&&row.action&&row.day&&!have.has(rkey(row))){if(x.simulasi==='ya')row.sim=true;local.push(row);have.add(rkey(row));seen.add(rkey(row));add++}});
@@ -2071,7 +2095,7 @@ init();
     local.filter(l=>l&&l.code===me&&l.day===dn&&!l.sim&&!l.manual&&Date.now()-Date.parse(l.at)>120000&&!srv.has(rkey(l))&&!qq.some(x=>x.a==='append'&&x.tab==='ATTENDANCE'&&x.row&&x.row.id===rid(l))).forEach(l=>{const wt=new Date(Date.parse(l.at)+WITA);qq.push({a:'append',tab:'ATTENDANCE',row:{id:rid(l),waktu_iso:l.at,tanggal:l.day,kode_staf:l.code,nama:nm(l.code),aksi:l.action,jam_wita:isNaN(wt)?'':wt.toISOString().slice(11,16),lat:'',lng:'',akurasi_m:'',jarak_m:'',foto_id:'',simulasi:'',perangkat:'kirim ulang otomatis '+(navigator.userAgent||'').slice(0,70)}});saveQ(qq)});
     if(queue().length)flush()}catch(e){}
    if(add){merging=true;try{raw.call(localStorage,AK,JSON.stringify(local))}finally{merging=false}window.dispatchEvent(new Event('storage'));if(window.__renderDrm)try{window.__renderDrm()}catch(e){}}
-   for(const f of [epochCheck,pullPengajuan,pullMore,pullRelease,pullR5,pullStatus,pullSpl,pullCp]){try{await f()}catch(e){lastErr=String(e&&e.message||e)}}window.__mc=null;if(state!=='err')state='ok'}catch(e){window.__mc=null;state='err';lastErr=String(e&&e.message||e)}paint()}
+   for(const f of [epochCheck,pullPengajuan,pullMore,pullRelease,pullR5,pullStatus,pullSpl,pullCp]){try{await f()}catch(e){lastErr=String(e&&e.message||e)}}window.__mc=null;state='ok';rBack.ok()}catch(e){window.__mc=null;state='err';lastErr=String(e&&e.message||e);rBack.fail()}paint()}
  // ---- Attendance: koreksi master (hapus = tanda hapus di sheet, perangkat lain ikut menghapus)
  // SPV mengubah jam presensi (misalnya sesuai CCTV): baris yang sama diganti jamnya, foto presensi tetap
  function attEdit(code,day,action,hhmm,note){
@@ -2412,15 +2436,21 @@ init();
  let state='',err='',busy=false,busyAt=0;
  const TABKEY={UNLOADING_SESI:'sesi',UNLOADING_RESI:'resi',KOLI:'koli',MASTER_VENDOR:'vendor',MASTER_EKSPEDISI:'eks',MASTER_AREA:'area',PO_INFO:'po',MASTER_HPP:'hpp',PO_DOK:'dok',GR_ASSIGN:'gra',SJ_ITEM:'sj',HPP_ITEM:'hppi',GR_COUNT:'grc',PUTAWAY:'pa',MASTER_BIN:'bin',MASTER_MOKA:'moka',STOK_BIN:'stok',PICK_DOK:'pdok',PICK_KOLI:'pkoli',PICK_ITEM:'pitem',PICK_GR:'pgr',DATA_ENTRY:'de',LC_TASK:'lct',LC_COUNT:'lcc',ADJUSTMENT:'adj',PROJECT:'prj',PROJECT_NORM:'pnorm',PROJECT_LOG:'plog',KAS_KECIL:'kas',TRIP:'trip',TRIP_TITIK:'trpt',BBM_LOG:'bbm',ERP_INCOMING:'erpi',PO_PECAH:'pcah'};
  let D={erpi:[],pcah:[],sesi:[],resi:[],koli:[],vendor:[],eks:[],area:[],po:[],hpp:[],dok:[],gra:[],sj:[],hppi:[],grc:[],pa:[],bin:[],moka:[],stok:[],pdok:[],pkoli:[],pitem:[],pgr:[],de:[],lct:[],lcc:[],adj:[],prj:[],pnorm:[],plog:[],kas:[],trip:[],trpt:[],bbm:[]};let dv=0;
- const queue=()=>rj(QK,[]),saveQ=q=>{try{localStorage.setItem(QK,JSON.stringify(q.slice(-1500)))}catch(e){err='Penyimpanan HP penuh'}};
+ const queue=()=>rj(QK,[]),saveQ=q=>{try{localStorage.setItem(QK,JSON.stringify(q.slice(-5000)))}catch(e){err='Penyimpanan HP penuh'}};
+  const qBack=window.wosQ.backoff(30000);
  // saldo stok (besar) dipakai banyak layar: satu permintaan dibagi bersama dan disimpan 45 detik; dibatalkan saat ada mutasi stok terkirim
  const stokC={at:0,p:null,v:null};
+ const verC={at:0,v:null,p:null},rdBack=window.wosQ.backoff(120000);
+ // true = boleh menarik data (di luar masa jeda karena server sibuk)
+ window.wosNet={busy:()=>rdBack.wait()};
  async function call(body,get){
+  if(get&&body&&body.action==='ver'){if(verC.v&&Date.now()-verC.at<10000)return verC.v;if(!verC.p)verC.p=callRaw(body,get).then(r=>{verC.p=null;if(r&&r.ok){verC.v=r;verC.at=Date.now()}return r},e=>{verC.p=null;rdBack.fail();throw e});return verC.p}
+  if(get&&body&&body.action==='multi')return callRaw(body,get).then(r=>{r&&r.ok?rdBack.ok():rdBack.fail();return r},e=>{rdBack.fail();throw e});
   if(get&&body&&body.action==='stok'&&!body.fresh){
    if(stokC.v&&Date.now()-stokC.at<45000)return stokC.v;if(stokC.p)return stokC.p;
    stokC.p=callRaw(body,get).then(r=>{if(r&&r.ok){stokC.v=r;stokC.at=Date.now()}stokC.p=null;return r},e=>{stokC.p=null;throw e});return stokC.p}
   return callRaw(body,get)}
- async function callRaw(body,get){const c=cfg(),ac=new AbortController(),tm=setTimeout(()=>ac.abort(),body.action==='photo'?180000:30000);try{if(get){const r=await fetch(c.url+'?'+new URLSearchParams(Object.assign({token:c.token},body)),{signal:ac.signal});return await r.json()}
+ async function callRaw(body,get){const c=cfg(),ac=new AbortController(),tm=setTimeout(()=>ac.abort(),body.action==='photo'?180000:60000);try{if(get){const r=await fetch(c.url+'?'+new URLSearchParams(Object.assign({token:c.token},body)),{signal:ac.signal});return await r.json()}
   const r=await fetch(c.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(Object.assign({token:c.token},body)),signal:ac.signal});return await r.json()}catch(e){if(e&&e.name==='AbortError')throw new Error('koneksi lambat, akan dicoba lagi');throw e}finally{clearTimeout(tm)}}
  const JR=[];function replayJ(tab){const lim=Date.now()-180000;while(JR.length&&JR[0].t<lim)JR.shift();JR.forEach(j=>{if(tab&&j.x.tab!==tab)return;if(j.x.a==='delete')dropLocal(j.x.tab,j.x.id);else applyLocal(j.x.tab,j.x.row)})}
  let sbC={at:0,hadir:new Set(),roles:new Map()};
@@ -2440,15 +2470,19 @@ init();
    return{c,name:p.name,score,tag:score===4?'● Stand by':score===3?'Hadir · role dipilih':score===2?'Hadir':score===1?'Role dipilih (belum presensi)':''}}).sort((a,b)=>b.score-a.score||a.name.localeCompare(b.name))}
  function applyLocal(tab,row){const k=TABKEY[tab];if(!k)return;dv++;const l=D[k],i=l.findIndex(x=>x.id===row.id);if(i>=0)l[i]=Object.assign({},l[i],row);else l.push(row)}
  function dropLocal(tab,id){const k=TABKEY[tab];if(!k)return;dv++;D[k]=D[k].filter(x=>x.id!==id)}
- async function flush(){if((busy&&Date.now()-busyAt<90000)||!navigator.onLine)return;let q=queue();if(!q.length){paintState();return}busy=true;busyAt=Date.now();
-  try{while(q.length){
-   if(q.some(x=>!x.qid)){q.forEach(x=>{if(!x.qid)x.qid=Date.now().toString(36)+Math.random().toString(36).slice(2,9)});saveQ(q)}
-   if(q[0].a==='photo'){const it=q[0],r=await call({action:'photo',data:it.data,mime:it.mime||'image/jpeg',name:it.name,date:it.date,kategori:it.kategori});if(!r.ok){const q2=queue();if(q2[0]&&q2[0].a==='photo'){q2[0].tries=(q2[0].tries||0)+1;if(q2[0].tries>=3)q2.shift();saveQ(q2)}throw new Error(r.error)}q=queue().filter(x=>x.qid!==it.qid);q.forEach(x=>{if(x.a==='append'&&x.row.id===it.rowId)x.row.foto_id=r.file_id});saveQ(q)}
-   else{let n=0;while(n<q.length&&n<40&&(q[n].a==='append'||q[n].a==='delete'))n++;const items=q.slice(0,n);let r=await call({action:'batch',ops:items.map(x=>x.a==='delete'?{action:'delete',tab:x.tab,id:x.id}:{action:'append',tab:x.tab,row:x.row})});
+ async function flush(){if((busy&&Date.now()-busyAt<90000)||!navigator.onLine||qBack.wait())return;let q=queue();if(!q.length){paintState();return}busy=true;busyAt=Date.now();
+   try{while(q.length){
+    busyAt=Date.now();{const c=window.wosQ.compact(q);if(c!==q){q=c;saveQ(q)}}
+    if(q.some(x=>!x.qid)){q.forEach(x=>{if(!x.qid)x.qid=Date.now().toString(36)+Math.random().toString(36).slice(2,9)});saveQ(q)}
+    // data didahulukan (SOQ, penugasan, hasil kerja); foto/video menyusul agar tidak menahan antrean. Baris yang menunggu nomor foto dikirim setelah fotonya.
+    const waitPh=new Set(q.filter(x=>x.a==='photo'&&x.rowId).map(x=>x.rowId)),ready=q.filter(x=>(x.a==='append'&&!waitPh.has(x.row.id))||x.a==='delete');
+    if(!ready.length){const it=q.find(x=>x.a==='photo')||q[0];if(it.a!=='photo'){q=q.filter(x=>x.qid!==it.qid);saveQ(q);continue}
+    const r=await call({action:'photo',data:it.data,mime:it.mime||'image/jpeg',name:it.name,date:it.date,kategori:it.kategori});if(!r.ok){const q2=queue(),p=q2.find(x=>x.qid===it.qid);if(p){p.tries=(p.tries||0)+1;saveQ(p.tries>=3?q2.filter(x=>x.qid!==it.qid):q2)}throw new Error(r.error)}q=queue().filter(x=>x.qid!==it.qid);q.forEach(x=>{if(x.a==='append'&&x.row.id===it.rowId)x.row.foto_id=r.file_id});saveQ(q)}
+   else{const items=ready.slice(0,100);let r=await call({action:'batch',ops:items.map(x=>x.a==='delete'?{action:'delete',tab:x.tab,id:x.id}:{action:'append',tab:x.tab,row:x.row})});
     if(!r.ok&&/non-frozen rows/i.test(String(r.error))){for(const x of items){const r1=await call(x.a==='delete'?{action:'delete',tab:x.tab,id:x.id}:{action:'append',tab:x.tab,row:x.row});if(!r1.ok&&!(x.a==='delete'&&/non-frozen rows/i.test(String(r1.error))))throw new Error(r1.error)}r={ok:true}}
     if(!r.ok)throw new Error(r.error);items.forEach(x=>{if(x.a==='delete')dropLocal(x.tab,x.id);else applyLocal(x.tab,x.row);JR.push({t:Date.now(),x});if(x.tab==='STOK_BIN')stokC.at=0});const sent=new Set(items.map(x=>x.qid));q=queue().filter(x=>!sent.has(x.qid));saveQ(q)}
-   q=queue()}
-   state='ok';err=''}catch(e){state='err';err=String(e&&e.message||e)}
+    q=queue()}
+   state='ok';err='';qBack.ok()}catch(e){state='err';err=String(e&&e.message||e);qBack.fail()}
   busy=false;paintState();render()}
  function enqDel(tab,id){if(window.WOSGM&&window.WOSGM()){window.WOSGMnote();return}if(window.WOSRO&&window.WOSRO()){window.WOSROnote();return}const q=queue();q.push({a:'delete',tab,id});saveQ(q);paintState();render();flush()}
  function enq(tab,row){if(window.WOSGM&&window.WOSGM()){window.WOSGMnote();return}if(window.WOSRO&&window.WOSRO()&&/^(MASTER_|PO_INFO|PO_DOK|LAYOUT)/.test(tab)){window.WOSROnote();return}const q=queue();q.push({a:'append',tab,row});saveQ(q);paintState();render();flush()}
@@ -2478,6 +2512,7 @@ init();
   alert('Kode PO diubah menjadi '+nv+' ('+plan.length+' baris). Tunggu antrean terkirim lalu muat ulang halaman.')}
  let lastVer0='',lastFull=0;
  async function pull(force){if(document.hidden||(!force&&!sec.classList.contains('active')))return;
+   if(!force&&(window.wosNet.busy()||(lastFull&&Date.now()-lastFull<30000)))return;
   try{// periksa penanda versi server (ringan); tarik data penuh hanya bila ada perubahan atau sudah 5 menit
    let v0='';try{const v=await call({action:'ver'},true);v0=(v&&v.ok&&v.ver)||''}catch(e){}
    if(!force&&v0&&v0===lastVer0&&lastFull&&Date.now()-lastFull<300000){lastPull=Date.now();return}
@@ -3474,13 +3509,16 @@ init();
  const staffOps=()=>Object.entries((()=>{try{return staffMaster}catch(e){return{}}})()).filter(([c,p])=>p.role!=='Supervisor'&&!p.out).sort();
 
  // ---- muat data GR (surat jalan, HPP, hasil counting, put away, master bin)
+ let grVer='',grFull=0;
  async function pullGR(force){
-  if(loading||(!force&&Date.now()-loadedAt<20000))return;loading=true;
-  try{const f=back(60),to=today(),q=['SJ_ITEM:'+f+':'+to,'HPP_ITEM:'+f+':'+to,'GR_COUNT:'+f+':'+to,'PUTAWAY:'+f+':'+to,'MASTER_BIN::','GR_ASSIGN:'+f+':'+to,'PO_DOK::','DATA_ENTRY:'+f+':'+to].join(',');
+  if(loading||(!force&&(Date.now()-loadedAt<20000||Date.now()-grFull<40000||window.wosNet.busy())))return;loading=true;
+  try{let v0='';try{const v=await call({action:'ver'},true);v0=(v&&v.ok&&v.ver)||''}catch(e){}
+   if(!force&&v0&&v0===grVer&&grFull&&Date.now()-grFull<300000){loadedAt=Date.now();loading=false;return}
+   const f=back(60),to=today(),q=['SJ_ITEM:'+f+':'+to,'HPP_ITEM:'+f+':'+to,'GR_COUNT:'+f+':'+to,'PUTAWAY:'+f+':'+to,'MASTER_BIN::','GR_ASSIGN:'+f+':'+to,'PO_DOK::','DATA_ENTRY:'+f+':'+to].join(',');
    const r=await call({action:'multi',q},true);if(!r.ok)throw new Error(r.error);const g=(t,a,b)=>r.data[t+'|'+(a||'')+'|'+(b||'')]||[];
    setData('SJ_ITEM',g('SJ_ITEM',f,to));setData('HPP_ITEM',g('HPP_ITEM',f,to));setData('GR_COUNT',g('GR_COUNT',f,to));setData('PUTAWAY',g('PUTAWAY',f,to));setData('MASTER_BIN',g('MASTER_BIN'));setData('GR_ASSIGN',g('GR_ASSIGN',f,to));setData('PO_DOK',g('PO_DOK'));setData('DATA_ENTRY',g('DATA_ENTRY',f,to));
    try{ensureMyTasks()}catch(e){}
-   loadedAt=Date.now();loadErr=''}catch(e){loadErr=String(e&&e.message||e)}
+   loadedAt=Date.now();grVer=v0;grFull=Date.now();loadErr=''}catch(e){loadErr=String(e&&e.message||e)}
   loading=false;draw();A.render()}
  // penugasan GR atas nama saya yang belum punya task (task dari perangkat SPV belum sampai): buat di sini agar tampil di Task dan menu Inbound terbuka
  function ensureMyTasks(){const me=code();if(!me||isViewer()||canAdmin())return;const mine=view('GR_ASSIGN').filter(a=>a.operator===me&&a.task_id&&a.status!=='Batal'&&a.status!=='Selesai');if(!mine.length)return;
@@ -4022,7 +4060,9 @@ init();
   if(t.id==='gr-binfile'&&t.files[0]){importBin(t.files[0]);return}});
  document.addEventListener('input',e=>{const t=e.target;if(t.dataset&&t.dataset.pb){const[s,i,f]=t.dataset.pb.split('|');if(pu[s]&&pu[s][Number(i)])pu[s][Number(i)][f]=f==='qty'?num(t.value):t.value;
    const c=cntOf(cur.po,cur.k).find(x=>String(x.seq)===s);if(c){const rem=num(c.qty_actual)-pu[s].reduce((x,r)=>x+num(r.qty),0),el=t.closest('div[style]').parentElement.querySelector('.sub .tag');if(el){el.className='tag '+(rem===0?'green':rem>0?'amber':'red');el.textContent=rem===0?'pas':(rem>0?'sisa '+rem:'lebih '+(-rem))}}}});
- setInterval(()=>{if(body&&body.isConnected&&!document.hidden&&document.activeElement&&!(document.activeElement.dataset&&document.activeElement.dataset.pb))pullGR(false)},25000);
+ setInterval(()=>{if(body&&body.isConnected&&body.closest('.page.active')&&!document.hidden&&document.activeElement&&!(document.activeElement.dataset&&document.activeElement.dataset.pb))pullGR(false)},25000);
+ // operator: penugasan baru tetap dicek di latar belakang (tiap 2 menit) walau menu Inbound tidak dibuka
+ setInterval(()=>{if(!document.hidden&&level()==='operator')pullGR(false)},120000);
  let grPulled=0;
  window.WOSGR={recap:op=>{try{if(!grPulled){grPulled=1;pullGR(true)}if(op&&!grRecap(today())[op])return '';return grRecapCard(op)}catch(e){return ''}},render,binCard,progress,pull:pullGR,readRows,recorder,blobB64,modal};
 })();
@@ -4045,19 +4085,20 @@ init();
  (()=>{if(document.getElementById('wms-tab-colors'))return;const C=['#2f7bd6','#e0782b','#2e9b5a','#8e4ec6','#d1362b','#0e9aa7','#c9a227','#d6459b','#5b6bd6','#7a8b2e'];let css='.kb.lk{opacity:.5}';['#wms-inbound','#wms-outbound','#wms-inventory','#wms-location','#analysis','#project'].forEach(p=>C.forEach((c,i)=>{const q=p+' .filters .filter:nth-child('+(i+1)+')';css+=q+'{border:2px solid '+c+'44;border-bottom:4px solid '+c+'}'+q+'.active{background:'+c+';border-color:'+c+';color:#fff}'+q+':hover{background:'+c+'22}'}));const st=document.createElement('style');st.id='wms-tab-colors';st.textContent=css;document.head.appendChild(st)})();
  // ---- muat data outbound
 
- let loadedDays=0,lastStokAt=0,lastVer='';
+ let loadedDays=0,lastStokAt=0,lastVer='',lastFull=0;
  const touchBar=()=>{const b=body&&body.querySelector('[data-obrefresh]');if(b&&b.previousElementSibling)b.previousElementSibling.textContent='Diperbarui '+new Date(loadedAt+288e5).toISOString().slice(11,19)+' WITA · otomatis tiap beberapa detik'};
  const narrowTab=()=>tabName==='Picking'||tabName==='Verification Pick';
  const refreshBar=()=>'<div class="ob-actions" style="margin:0 0 8px;align-items:center;gap:10px"><span class="sub">'+(loading?'Memuat data…':(loadedAt?'Diperbarui '+new Date(loadedAt+288e5).toISOString().slice(11,19)+' WITA · otomatis tiap beberapa detik':'Belum dimuat'))+'</span><button class="button secondary" data-obrefresh="1" type="button">&#8635; Muat ulang sekarang</button></div>';
  async function pull(force){
   const dn=narrowTab()?7:(level()==='store'?35:30);
-  if(loading||(!force&&Date.now()-loadedAt<(narrowTab()?5000:20000)&&loadedDays>=dn))return;loading=true;
+  if(loading||(!force&&loadedDays>=dn&&(Date.now()-loadedAt<(narrowTab()?8000:20000)||Date.now()-lastFull<(narrowTab()?12000:40000))))return;
+  if(!force&&window.wosNet.busy())return;loading=true;
   try{const f=back(dn),to=back(-14),q=['PICK_DOK:'+f+':'+to,'PICK_KOLI:'+f+':'+to,'PICK_ITEM:'+f+':'+to,'PICK_GR:'+back(Math.max(dn,90))+':'+to].concat(view('MASTER_BIN').length?[]:['MASTER_BIN::']).concat(view('MASTER_EKSPEDISI').length?[]:['MASTER_EKSPEDISI::']).join(',');
    // periksa penanda versi di server dulu (ringan); tarik data penuh hanya bila ada perubahan
    let v0='';try{const v=await call({action:'ver'},true);v0=(v&&v.ok&&v.ver)||''}catch(e){}
-   if(!force&&v0&&v0===lastVer&&loadedDays>=dn&&loadedAt){loadedAt=Date.now();loading=false;touchBar();return}
+   if(!force&&v0&&v0===lastVer&&loadedDays>=dn&&loadedAt&&Date.now()-lastFull<300000){loadedAt=Date.now();loading=false;touchBar();return}
    const r=await call({action:'multi',q},true);if(!r.ok)throw new Error(r.error);const g=(t,a,b)=>r.data[t+'|'+(a||'')+'|'+(b||'')]||[];
-   setData('PICK_DOK',g('PICK_DOK',f,to));setData('PICK_KOLI',g('PICK_KOLI',f,to));setData('PICK_ITEM',g('PICK_ITEM',f,to));setData('PICK_GR',g('PICK_GR',back(Math.max(dn,90)),to));loadedDays=dn;lastVer=v0;if(r.data['MASTER_BIN||'])setData('MASTER_BIN',g('MASTER_BIN'));if(r.data['MASTER_EKSPEDISI||'])setData('MASTER_EKSPEDISI',g('MASTER_EKSPEDISI'));
+   setData('PICK_DOK',g('PICK_DOK',f,to));setData('PICK_KOLI',g('PICK_KOLI',f,to));setData('PICK_ITEM',g('PICK_ITEM',f,to));setData('PICK_GR',g('PICK_GR',back(Math.max(dn,90)),to));loadedDays=dn;lastVer=v0;lastFull=Date.now();if(r.data['MASTER_BIN||'])setData('MASTER_BIN',g('MASTER_BIN'));if(r.data['MASTER_EKSPEDISI||'])setData('MASTER_EKSPEDISI',g('MASTER_EKSPEDISI'));
    loadedAt=Date.now();loadErr=''}catch(e){loadErr=String(e&&e.message||e)}
   loading=false;draw()}
 
@@ -4867,7 +4908,7 @@ init();
   if((t.id==='ob-capp'||t.id==='ob-capj')&&edit){edit.caps={p:Math.max(1,num($('ob-capp').value)),j:Math.max(1,num($('ob-capj').value))};try{localStorage.setItem(CAP2K,JSON.stringify(edit.caps))}catch(x){}return}
   if(t.dataset&&t.dataset.obpk2&&edit){const[id,i,f]=t.dataset.obpk2.split('||');const l=edit.lines.find(x=>x.id===id);if(l&&l.parts[Number(i)]){l.parts[Number(i)][f]=Math.max(0,Math.floor(num(t.value)));draw()}return}
   if(t.dataset&&t.dataset.obp&&edit){edit.pk[t.dataset.obp]=t.value;return}});
- setInterval(()=>{if(body&&body.isConnected&&!document.hidden&&!edit&&!(cur&&document.querySelector('.iv2-modal')))pull(false);if(cur&&cur.mode==='pick'&&!document.querySelector('.iv2-modal'))refreshStok()},8000);
+ setInterval(()=>{if(!(body&&body.isConnected&&body.closest('.page.active'))||document.hidden)return;if(!edit&&!(cur&&document.querySelector('.iv2-modal')))pull(false);if(cur&&cur.mode==='pick'&&!document.querySelector('.iv2-modal'))refreshStok()},8000);
  window.WOSOB={render,has:n=>NAMES.includes(n),pull,rangeHtml,rangeSync:rngStatus};
 })();
 </script>
@@ -4888,7 +4929,7 @@ init();
 
  // ---- data
  async function pull(force,light){
-  if(loading||(!force&&Date.now()-loadedAt<20000))return;loading=true;
+  if(loading||(!force&&(Date.now()-loadedAt<90000||window.wosNet.busy())))return;loading=true;
   try{const f=back(400),to=today(),q=['LC_TASK:'+f+':'+to,'LC_COUNT:'+f+':'+to,'ADJUSTMENT:'+f+':'+to].concat(view('MASTER_BIN').length?[]:['MASTER_BIN::']).join(',');
    const [r,s]=await Promise.all([call({action:'multi',q},true),light?Promise.resolve({ok:true,rows:null}):call({action:'stok'},true)]);if(!r.ok)throw new Error(r.error);if(!s.ok)throw new Error(s.error||'stok tidak terbaca');
    const g=(t,a,b)=>r.data[t+'|'+(a||'')+'|'+(b||'')]||[];
@@ -5567,7 +5608,7 @@ init();
  document.addEventListener('pointerdown',e=>{const s=e.target.closest&&e.target.closest('.lc-scene');if(!s)return;drag={x:e.clientX,ry0:ry,moved:false};window.__lcDrag=false});
  document.addEventListener('pointermove',e=>{if(!drag)return;const dx=e.clientX-drag.x;if(Math.abs(dx)>5){drag.moved=true;window.__lcDrag=true}if(drag.moved){ry=drag.ry0+dx*0.5;document.querySelectorAll('.lc-scene').forEach(s=>{s.style.transform='rotateX(-12deg) rotateY('+ry+'deg)'})}});
  document.addEventListener('pointerup',()=>{if(drag){const m=drag.moved;drag=null;setTimeout(()=>{window.__lcDrag=false},50)}});
- setInterval(()=>{if(body&&body.isConnected&&!document.hidden&&!document.querySelector('.iv2-modal')&&!(cur&&cur.mode==='count'))pull(false)},30000);
+ setInterval(()=>{if(body&&body.isConnected&&body.closest('.page.active')&&!document.hidden&&!document.querySelector('.iv2-modal')&&!(cur&&cur.mode==='count'))pull(false)},30000);
  // notifikasi tugas top up untuk operator: cek berkala walau menu Location Control sedang tidak dibuka, lalu bunyi + pesan + getar
  const tuMine=()=>{const me=code();return tuAll().filter(t=>t.operator===me&&t.status==='Menunggu')};
  function tuAlert(){try{
@@ -5607,7 +5648,7 @@ init();
  // muat data WMS (satu panggilan, cache ringan)
  let ldAt=0,ldBusy=false,ldErr='';
  V3.load=async(force,days)=>{
-  if(ldBusy||(!force&&Date.now()-ldAt<30000))return;ldBusy=true;
+  if(ldBusy||Date.now()-ldAt<(force?15000:90000)||(!force&&window.wosNet.busy()))return;ldBusy=true;
   try{const f=back(days||60),to=back(-14),q=['GR_ASSIGN','GR_COUNT','PUTAWAY','SJ_ITEM','PICK_DOK','PICK_KOLI','PICK_ITEM','PICK_GR','LC_TASK','ADJUSTMENT','UNLOADING_SESI','KOLI','DATA_ENTRY'].map(t=>t+':'+f+':'+to).concat(['PO_DOK::','MASTER_VENDOR::','MASTER_EKSPEDISI::','PROJECT::','PROJECT_NORM::','PROJECT_LOG:'+f+':'+to]).join(',');
    const r=await call({action:'multi',q},true);if(!r.ok)throw new Error(r.error);
    Object.keys(r.data).forEach(k=>{const t=k.split('|')[0];setData(t,r.data[k])});ldAt=Date.now();ldErr=''}catch(e){ldErr=String(e&&e.message||e)}
@@ -6346,7 +6387,7 @@ init();
  const DS={at:0,att:[],roles:[],ev:[],busy:false,open:{}},DEFO={act:true,pantau:true,tim:false,inb:true,out:true,log:false};
  try{DS.open=JSON.parse(localStorage.getItem('wos-dash-open-v1')||'{}')||{}}catch(e){}
  const dsIsOpen=k=>DS.open[k]===undefined?DEFO[k]:!!DS.open[k];
- async function dsLoad(force){if(DS.busy||(!force&&Date.now()-DS.at<45000))return;DS.busy=true;try{await V3.load(true,60);if(window.WOSStore){const c=window.WOSStore.config(),td=today(),on=window.WOSDR.on('dsh'),rg2=window.WOSDR.get('dsh'),t=on?(rg2.f||window.WOSDR.add(td,-60)):td,e2=on?(rg2.t||td):td,r=await fetch(c.url+'?'+new URLSearchParams({token:c.token,action:'multi',q:['ATTENDANCE','ROLE_HARIAN','COMPLIANCE_EVENT'].map(x=>x+':'+t+':'+e2).join(',')})),j=await r.json(),g=k=>(j.data&&j.data[k+'|'+t+'|'+e2])||[];if(j.ok){DS.att=g('ATTENDANCE');DS.roles=g('ROLE_HARIAN');DS.ev=g('COMPLIANCE_EVENT')}}DS.at=Date.now()}catch(e){}DS.busy=false;drawDash()}
+ async function dsLoad(force){if(DS.busy||(!force&&Date.now()-DS.at<90000))return;DS.busy=true;try{await V3.load(!!force,60);if(window.WOSStore){const c=window.WOSStore.config(),td=today(),on=window.WOSDR.on('dsh'),rg2=window.WOSDR.get('dsh'),t=on?(rg2.f||window.WOSDR.add(td,-60)):td,e2=on?(rg2.t||td):td,r=await fetch(c.url+'?'+new URLSearchParams({token:c.token,action:'multi',q:['ATTENDANCE','ROLE_HARIAN','COMPLIANCE_EVENT'].map(x=>x+':'+t+':'+e2).join(',')})),j=await r.json(),g=k=>(j.data&&j.data[k+'|'+t+'|'+e2])||[];if(j.ok){DS.att=g('ATTENDANCE');DS.roles=g('ROLE_HARIAN');DS.ev=g('COMPLIANCE_EVENT')}}DS.at=Date.now()}catch(e){}DS.busy=false;drawDash()}
  if(!document.getElementById('d3-style')){const s=document.createElement('style');s.id='d3-style';s.textContent='#wos-dash3{display:grid;gap:14px}.d3-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.d3-bar h2{margin:0;font-size:20px}.d3-bar .sub{margin:0}.d3-chip{font-size:12px;padding:3px 10px;border-radius:12px;background:var(--green-bg);color:var(--green);font-weight:600}.d3-chip.w{background:var(--amber-bg);color:var(--amber)}.d3-chip.r{background:var(--red-bg);color:var(--red)}.d3-hero{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}.d3-card{background:var(--white);border:1px solid var(--line);border-radius:14px;padding:14px 16px;min-width:0}.d3-go{cursor:pointer;transition:border-color .15s}.d3-go:hover{border-color:var(--blue)}.d3-hero .d3-card{display:flex;align-items:center;gap:14px}.d3-hero b{display:block;font-size:28px;line-height:1.1;color:var(--ink)}.d3-l{font-size:12px;color:var(--muted);margin:0}.d3-s{font-size:12px;color:var(--muted);margin:2px 0 0}.d3-ok{color:var(--green)}.d3-wr{color:var(--amber)}.d3-er{color:var(--red)}.d3-mini{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px}.d3-mini .d3-go{border:0;border-left:3px solid var(--line);padding:2px 0 2px 12px}.d3-mini .d3-go:hover{border-left-color:var(--blue)}.d3-mini b{display:block;font-size:20px;line-height:1.2;color:var(--ink)}.d3-st{display:flex;gap:0;overflow-x:auto;padding-bottom:4px}.d3-st>div{flex:1;min-width:76px;text-align:center;position:relative;cursor:pointer}.d3-st>div:not(:last-child)::after{content:"";position:absolute;top:15px;left:56%;right:-44%;height:2px;background:var(--line)}.d3-st i{display:block;width:30px;height:30px;border-radius:50%;margin:0 auto 4px;background:var(--bg);border:2px solid var(--line);line-height:26px;font-size:13px;font-style:normal;font-weight:700;color:var(--muted);position:relative;z-index:1}.d3-st i.n{background:#E07B39;border-color:#E07B39;color:#fff}.d3-st b{display:block;font-size:14px;color:var(--ink)}.d3-st small{font-size:11px;color:var(--muted)}.d3-pp{font-size:11px;color:var(--ink);margin-top:3px;line-height:1.3}.d3-ps{font-size:11px;color:var(--muted);line-height:1.3}.d3-pk{font-size:11px;color:var(--amber);line-height:1.3}.d3-cy{font-size:11px;color:var(--muted);line-height:1.3}.d3-cy b{color:var(--amber)}.d3-p{background:var(--white);border:1px solid var(--line);border-radius:14px;overflow:hidden}.d3-p>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:12px 16px;font-weight:700;color:var(--ink)}.d3-p>summary::-webkit-details-marker{display:none}.d3-p>summary .d3c{font-size:12px;padding:1px 9px;border-radius:10px;background:var(--blue-pale);color:var(--blue)}.d3-p>summary .d3c.w{background:var(--amber-bg);color:var(--amber)}.d3-p>summary::after{content:"▾";margin-left:auto;color:var(--muted);transition:transform .15s}.d3-p:not([open])>summary::after{transform:rotate(-90deg)}.d3-b{padding:0 16px 10px}.d3-r{display:flex;align-items:center;gap:8px;font-size:13px;padding:8px 0;border-top:1px solid var(--line);color:var(--ink)}.d3-r.d3-go:hover{background:var(--bg)}.d3-r .m{margin-left:auto;color:var(--muted);font-size:12px;white-space:nowrap;text-align:right}.d3-dot{width:8px;height:8px;border-radius:50%;background:currentColor;flex:none}.d3-t{font-size:11px;padding:1px 9px;border-radius:9px;white-space:nowrap;background:var(--blue-pale);color:var(--blue);font-weight:600}.d3-t.g{background:var(--green-bg);color:var(--green)}.d3-t.a{background:var(--amber-bg);color:var(--amber)}.d3-two{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;align-items:start}@media(max-width:560px){.d3-two{grid-template-columns:minmax(0,1fr)}.d3-hero b{font-size:24px}}';document.head.appendChild(s)}
  const go=spec=>{const a=String(spec).split('|'),page=a[0],n=document.querySelector('.nav[data-page="'+page+'"]');if(!n||n.classList.contains('wos-hide')||n.classList.contains('wos-lock'))return;n.click();a.slice(1).forEach((t,i)=>setTimeout(()=>{const root=document.getElementById(page),b=root&&[...root.querySelectorAll('button')].find(x=>x.textContent.trim()===t);if(b)b.click()},400*(i+1)))};
  const ring=(p,c,lbl)=>{const d=Math.max(0,Math.min(100,p))/100*213.6;return '<svg width="76" height="76" viewBox="0 0 86 86" role="img" aria-label="'+esc(lbl)+'" style="flex:none"><circle cx="43" cy="43" r="34" fill="none" stroke="var(--line)" stroke-width="9"/><circle cx="43" cy="43" r="34" fill="none" stroke="'+c+'" stroke-width="9" stroke-linecap="round" stroke-dasharray="'+d.toFixed(1)+' 214" transform="rotate(-90 43 43)"/><text x="43" y="48" text-anchor="middle" font-size="15" font-weight="700" fill="var(--ink)">'+Math.round(p)+'%</text></svg>'};
