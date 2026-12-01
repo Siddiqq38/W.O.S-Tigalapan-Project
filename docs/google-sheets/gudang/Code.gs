@@ -122,7 +122,7 @@ function doPost(e) {
         return json_({ ok: true, results: results });
       }
       return json_(Object.assign({ ok: true }, runOp_(body)));
-    } finally { bump_(); lock.releaseLock(); }
+    } finally { touch_((body.ops || [body]).map(function (o) { return o && o.tab; })); bump_(); lock.releaseLock(); }
   } catch (err) { return json_({ ok: false, error: String(err) }); }
 }
 
@@ -149,7 +149,52 @@ function sheet_(tab) {
   return sh;
 }
 
+/* ============ Cache baca ============
+   Hasil baca disimpan sebentar per tab. Banyak perangkat yang meminta data sama hanya membaca Sheet satu kali.
+   Setiap penulisan menaikkan versi tab itu, jadi data lama tidak pernah disajikan setelah ada perubahan lewat aplikasi.
+   Ubahan manual langsung di Sheet terbaca paling lambat CACHE_DETIK kemudian. */
+const CACHE_DETIK = 90, CACHE_POTONG = 30000, CACHE_MAKS_POTONG = 60;
+function verBaru_() { return Date.now() + '-' + Math.floor(Math.random() * 100000); }
+function tabVer_(c, tab) { let v = c.get('V_' + tab); if (!v) { v = verBaru_(); c.put('V_' + tab, v, 21600); } return v; }
+function touch_(tabs) {
+  try {
+    SpreadsheetApp.flush();
+    const o = {};
+    tabs.forEach(function (t) { if (t) o['V_' + t] = verBaru_(); });
+    if (Object.keys(o).length) CacheService.getScriptCache().putAll(o, 21600);
+  } catch (e) {}
+}
+function cached_(tab, kunci, baca) {
+  let c = null, k = '';
+  try {
+    c = CacheService.getScriptCache();
+    k = 'D|' + tab + '|' + kunci + '|' + tabVer_(c, tab);
+    const n = Number(c.get(k));
+    if (n) {
+      const ks = []; for (let i = 0; i < n; i++) ks.push(k + '|' + i);
+      const got = c.getAll(ks);
+      if (ks.every(function (x) { return got[x] !== undefined && got[x] !== null; })) return JSON.parse(ks.map(function (x) { return got[x]; }).join(''));
+    }
+  } catch (e) { c = null; }
+  const val = baca();
+  if (c) {
+    try {
+      const s = JSON.stringify(val), n = Math.ceil(s.length / CACHE_POTONG);
+      if (n >= 1 && n <= CACHE_MAKS_POTONG) {
+        const o = {}; for (let i = 0; i < n; i++) o[k + '|' + i] = s.substr(i * CACHE_POTONG, CACHE_POTONG);
+        c.putAll(o, CACHE_DETIK); c.put(k, String(n), CACHE_DETIK);
+      }
+    } catch (e) {}
+  }
+  return val;
+}
+
 function list_(tab, from, to) {
+  sheet_(tab);
+  return cached_(tab, (from || '') + '|' + (to || ''), function () { return readRows_(tab, from, to); });
+}
+
+function readRows_(tab, from, to) {
   const sh = sheet_(tab), headers = TABS[tab], last = sh.getLastRow();
   if (last < 2) return [];
   const dateCol = headers.indexOf('tanggal');
@@ -168,19 +213,12 @@ function list_(tab, from, to) {
     sh.getRange(start, 1, last - start + 1, headers.length).getDisplayValues().forEach(take);
     return out;
   }
-  // baca dari bawah per blok sampai bertemu data yang lebih lama dari "from" (jauh lebih cepat saat data menumpuk)
-  const CH = 250;
-  let end = last, scanned = 0;
-  while (end >= 2 && scanned < MAX_READ_ROWS) {
-    const start = Math.max(2, end - CH + 1);
-    const vals = sh.getRange(start, 1, end - start + 1, headers.length).getDisplayValues();
-    let allOld = true;
-    for (let i = 0; i < vals.length; i++) { const d = vals[i][dateCol]; if (!d || d >= from) { allOld = false; break; } }
-    vals.forEach(take);
-    scanned += vals.length;
-    if (allOld) break;
-    end = start - 1;
-  }
+  // cari baris pertama yang tanggalnya >= "from" dengan satu kali baca kolom tanggal, lalu ambil blok itu sekaligus
+  const start0 = Math.max(2, last - MAX_READ_ROWS + 1);
+  const tgl = sh.getRange(start0, dateCol + 1, last - start0 + 1, 1).getDisplayValues();
+  let i = 0;
+  while (i < tgl.length && !(tgl[i][0] && tgl[i][0] >= from)) i++;
+  if (i < tgl.length) sh.getRange(start0 + i, 1, tgl.length - i, headers.length).getDisplayValues().forEach(take);
   return out;
 }
 
@@ -439,7 +477,8 @@ function seedMaster_() {
 }
 
 /* Saldo stok per bin dan SKU = jumlah mutasi masuk dikurangi keluar (membaca seluruh riwayat STOK_BIN) */
-function stok_() {
+function stok_() { return cached_('STOK_BIN', 'saldo', stokHitung_); }
+function stokHitung_() {
   const sh = sheet_('STOK_BIN'), H = TABS.STOK_BIN, last = sh.getLastRow();
   if (last < 2) return [];
   const v = sh.getRange(2, 1, last - 1, H.length).getValues();

@@ -74,11 +74,13 @@ function doPost(e) {
     lock.waitLock(20000);
     try {
       if (body.action === 'batch') {
-        const results = (body.ops || []).map(function (op) { return runOp_(op); });
+        const ops = body.ops || [];
+        const simple = ops.every(function (o) { return o && (o.action === 'append' || o.action === 'delete'); });
+        const results = simple ? batch_(ops) : ops.map(function (op) { return runOp_(op); });
         return json_({ ok: true, results: results });
       }
       return json_(Object.assign({ ok: true }, runOp_(body)));
-    } finally { lock.releaseLock(); }
+    } finally { touch_((body.ops || [body]).map(function (o) { return o && o.tab; })); lock.releaseLock(); }
   } catch (err) { return json_({ ok: false, error: String(err) }); }
 }
 
@@ -103,7 +105,52 @@ function sheet_(tab) {
   return sh;
 }
 
+/* ============ Cache baca ============
+   Hasil baca disimpan sebentar per tab. Banyak perangkat yang meminta data sama hanya membaca Sheet satu kali.
+   Setiap penulisan menaikkan versi tab itu, jadi data lama tidak pernah disajikan setelah ada perubahan lewat aplikasi.
+   Ubahan manual langsung di Sheet terbaca paling lambat CACHE_DETIK kemudian. */
+const CACHE_DETIK = 90, CACHE_POTONG = 30000, CACHE_MAKS_POTONG = 60;
+function verBaru_() { return Date.now() + '-' + Math.floor(Math.random() * 100000); }
+function tabVer_(c, tab) { let v = c.get('V_' + tab); if (!v) { v = verBaru_(); c.put('V_' + tab, v, 21600); } return v; }
+function touch_(tabs) {
+  try {
+    SpreadsheetApp.flush();
+    const o = {};
+    tabs.forEach(function (t) { if (t) o['V_' + t] = verBaru_(); });
+    if (Object.keys(o).length) CacheService.getScriptCache().putAll(o, 21600);
+  } catch (e) {}
+}
+function cached_(tab, kunci, baca) {
+  let c = null, k = '';
+  try {
+    c = CacheService.getScriptCache();
+    k = 'D|' + tab + '|' + kunci + '|' + tabVer_(c, tab);
+    const n = Number(c.get(k));
+    if (n) {
+      const ks = []; for (let i = 0; i < n; i++) ks.push(k + '|' + i);
+      const got = c.getAll(ks);
+      if (ks.every(function (x) { return got[x] !== undefined && got[x] !== null; })) return JSON.parse(ks.map(function (x) { return got[x]; }).join(''));
+    }
+  } catch (e) { c = null; }
+  const val = baca();
+  if (c) {
+    try {
+      const s = JSON.stringify(val), n = Math.ceil(s.length / CACHE_POTONG);
+      if (n >= 1 && n <= CACHE_MAKS_POTONG) {
+        const o = {}; for (let i = 0; i < n; i++) o[k + '|' + i] = s.substr(i * CACHE_POTONG, CACHE_POTONG);
+        c.putAll(o, CACHE_DETIK); c.put(k, String(n), CACHE_DETIK);
+      }
+    } catch (e) {}
+  }
+  return val;
+}
+
 function list_(tab, from, to) {
+  sheet_(tab);
+  return cached_(tab, (from || '') + '|' + (to || ''), function () { return readRows_(tab, from, to); });
+}
+
+function readRows_(tab, from, to) {
   const sh = sheet_(tab), headers = TABS[tab], last = sh.getLastRow();
   if (last < 2) return [];
   const dateCol = headers.indexOf('tanggal');
@@ -122,19 +169,12 @@ function list_(tab, from, to) {
     sh.getRange(start, 1, last - start + 1, headers.length).getDisplayValues().forEach(take);
     return out;
   }
-  // baca dari bawah per blok sampai bertemu data yang lebih lama dari "from" (jauh lebih cepat saat data menumpuk)
-  const CH = 250;
-  let end = last, scanned = 0;
-  while (end >= 2 && scanned < MAX_READ_ROWS) {
-    const start = Math.max(2, end - CH + 1);
-    const vals = sh.getRange(start, 1, end - start + 1, headers.length).getDisplayValues();
-    let allOld = true;
-    for (let i = 0; i < vals.length; i++) { const d = vals[i][dateCol]; if (!d || d >= from) { allOld = false; break; } }
-    vals.forEach(take);
-    scanned += vals.length;
-    if (allOld) break;
-    end = start - 1;
-  }
+  // cari baris pertama yang tanggalnya >= "from" dengan satu kali baca kolom tanggal, lalu ambil blok itu sekaligus
+  const start0 = Math.max(2, last - MAX_READ_ROWS + 1);
+  const tgl = sh.getRange(start0, dateCol + 1, last - start0 + 1, 1).getDisplayValues();
+  let i = 0;
+  while (i < tgl.length && !(tgl[i][0] && tgl[i][0] >= from)) i++;
+  if (i < tgl.length) sh.getRange(start0 + i, 1, tgl.length - i, headers.length).getDisplayValues().forEach(take);
   return out;
 }
 
@@ -147,6 +187,51 @@ function multi_(q) {
     res[p[0] + '|' + (p[1] || '') + '|' + (p[2] || '')] = list_(p[0], p[1] || '', p[2] || '');
   });
   return res;
+}
+
+/* Batch cepat: kolom id dibaca sekali per tab dan baris baru ditulis sekaligus (jauh lebih cepat daripada satu per satu).
+   Aturan PENGAJUAN sama dengan upsert_: keputusan final tidak bisa ditimpa status yang belum final. */
+function batch_(ops) {
+  const results = new Array(ops.length), byTab = {};
+  const FINAL = { 'Disetujui': 1, 'Ditolak': 1, 'Dihapus': 1 };
+  ops.forEach(function (op, i) { (byTab[op.tab] = byTab[op.tab] || []).push(i); });
+  Object.keys(byTab).forEach(function (tab) {
+    const sh = sheet_(tab), headers = TABS[tab], H = headers.length, hasWs = headers.indexOf('waktu_server') >= 0, sc = headers.indexOf('status');
+    const last = sh.getLastRow(), idx = {};
+    if (last >= 2) sh.getRange(2, 1, last - 1, 1).getValues().forEach(function (r, i) { if (r[0] !== '') idx[String(r[0])] = i + 2; });
+    const fresh = [], freshId = {}, dels = [];
+    byTab[tab].forEach(function (i) {
+      const op = ops[i];
+      if (op.action === 'append') {
+        const row = op.row;
+        if (!row) throw new Error('baris kosong');
+        if (hasWs && !row.waktu_server) row.waktu_server = Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyy-MM-dd HH:mm:ss');
+        const v = headers.map(function (h) { return row[h] === undefined || row[h] === null ? '' : String(row[h]); }), id = v[0];
+        if (id && freshId[id] !== undefined) {
+          if (tab === 'PENGAJUAN' && FINAL[fresh[freshId[id]][sc]] && !FINAL[v[sc]]) { results[i] = { saved: id, ignored: true }; return; }
+          fresh[freshId[id]] = v; results[i] = { saved: id, updated: true };
+        } else if (id && idx[id]) {
+          if (tab === 'PENGAJUAN' && !FINAL[v[sc]] && FINAL[String(sh.getRange(idx[id], sc + 1).getValue())]) { results[i] = { saved: id, ignored: true }; return; }
+          sh.getRange(idx[id], 1, 1, H).setValues([v]); results[i] = { saved: id, updated: true };
+        } else { if (id) freshId[id] = fresh.length; fresh.push(v); results[i] = { saved: id, updated: false }; }
+      } else {
+        const id = String(op.id);
+        if (freshId[id] !== undefined) { fresh[freshId[id]] = null; delete freshId[id]; results[i] = { removed: true }; }
+        else if (idx[id]) { dels.push(idx[id]); delete idx[id]; results[i] = { removed: true }; }
+        else results[i] = { removed: false };
+      }
+    });
+    const rows = fresh.filter(function (r) { return r; });
+    if (rows.length) {
+      const need = last + rows.length - sh.getMaxRows();
+      if (need > 0) sh.insertRowsAfter(sh.getMaxRows(), need);
+      sh.getRange(last + 1, 1, rows.length, H).setValues(rows);
+    }
+    dels.sort(function (a, b) { return b - a; }).forEach(function (pos) {
+      try { sh.deleteRow(pos); } catch (e) { sh.getRange(pos, 1, 1, sh.getMaxColumns()).clearContent(); }
+    });
+  });
+  return results;
 }
 
 function upsert_(tab, row) {
