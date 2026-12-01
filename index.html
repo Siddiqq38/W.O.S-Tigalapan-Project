@@ -1156,6 +1156,7 @@ if(typeof document!=='undefined') (()=>{
 "ST.SRI-01":{name:"STORE HEAD TIGALAPANKAOS SAMARINDA",level:"STORE",label:"Store Head",outlet:"SRI-01",h:"8764c76194fdf3fa1260a10d33ec3611f954c0d902de6de03011ba2602caaf54"},
 "ST.UPG-02":{name:"STORE HEAD MAMU MAKASSAR",level:"STORE",label:"Store Head",outlet:"UPG-02",h:"d0e7898583e9959e96cbb267cc8f48f1b8efdf33a3735520b74502f5741ca731"},
 "ST.UPG-03":{name:"STORE HEAD MAMU BTP",level:"STORE",label:"Store Head",outlet:"UPG-03",h:"e4c74f3854505b4af3faf9558f0aeb5484f037546c47dccfc29e9fea13658713"},
+"ST.UPG-04":{name:"STORE HEAD BAJUTA CLOTHING",level:"STORE",label:"Store Head",outlet:"UPG-04",h:""},
 "ST.LLO-01":{name:"STORE HEAD MAMU PALOPO",level:"STORE",label:"Store Head",outlet:"LLO-01",h:"806882ab9ff1d8e144abf1253d4f800dbaed6cb47b95fff2a03fefdc9862018a"},
 "ST.KDI-01":{name:"STORE HEAD MAMU KENDARI",level:"STORE",label:"Store Head",outlet:"KDI-01",h:"38a6d612e8c640362056bcc5bfe5c54587c7431a15efe61e2a3172b57c6c30a0"},
 "ST.MJU-01":{name:"STORE HEAD TIGALAPANKAOS POLMAN",level:"STORE",label:"Store Head",outlet:"MJU-01",h:"3938fc16845970d534f9634210c8a75709d8ec2bb0615760272bc89e06a232da"},
@@ -4113,8 +4114,8 @@ init();
  // 1) item KET CRITICAL/KEEP/ADD-HOCK dipisah ke koli di bagian belakang; 2) kategori selain COMBED (tunik, panjang+rib, Wangki/MYNO, kids) dikelompokkan sendiri;
  // 3) item dikelompokkan per warna, warna dengan total qty besar (mis. HITAM) lebih dulu; 4) satu baris item tidak dipecah antar koli kecuali melebihi kapasitas;
  // 5) koli ditutup di batas warna bila sudah >=85% penuh; 6) plastik/OPP dan item support ikut koli terakhir tanpa memakan kapasitas;
- // 7) toko dalam kota (UPG-01..03, SGO) untuk NAVY/HITAM/PUTIH 24S: tanpa karung, 100 pcs pendek atau 75 pcs panjang = 1 koli, 300/225 pcs = 1 koli.
- const IN_CITY=/^(UPG-?0?[1-3]|SGO)/i;
+ // 7) toko dalam kota (UPG-01..04, SGO) untuk NAVY/HITAM/PUTIH 24S: tanpa karung, 100 pcs pendek atau 75 pcs panjang = 1 koli, 300/225 pcs = 1 koli.
+ const IN_CITY=/^(UPG-?0?[1-4]|SGO)/i;
  const colorOf=n=>String(n||'').toUpperCase().replace(/\s+(\d+S|PDK|PJG|KID|KIDS|WK|MYNO|TUNIK|\+|[A-Z]?\d?XL|S|M|L)\b.*$/,'').trim()||String(n||'').toUpperCase();
  function suggest(lines,c,dok){
   const dd=view('PICK_DOK').find(x=>x.id===(dok||(edit&&edit.dok))),inCity=IN_CITY.test(String((dd&&dd.kode)||'')),kolis=[];lines.forEach(l=>{l.parts=[]});
@@ -4799,7 +4800,7 @@ init();
   if(t.dataset.obwipe){const docs=view('PICK_DOK');if(!docs.length)return say('Tidak ada riwayat SOQ.');if(!confirm('Hapus SEMUA riwayat SOQ ('+docs.length+' dokumen) beserta koli, item, dan tugas pickernya? Ini tidak bisa dibatalkan.'))return;if(prompt('Ketik HAPUS untuk melanjutkan:')!=='HAPUS')return say('Dibatalkan.');docs.forEach(d=>dropTasks(d.id));['PICK_ITEM','PICK_KOLI','PICK_GR','PICK_DOK'].forEach(tb=>view(tb).forEach(r=>enqDel(tb,r.id)));say('Riwayat simulasi SOQ dihapus ('+docs.length+' dokumen).');return}
   if(t.dataset.obedit){const dk=t.dataset.obedit;if(tabName!=='Picking List'){const pg=body.closest('.page')||document,tb=[...pg.querySelectorAll('button')].find(b=>b.textContent.trim()==='Picking List'&&!b.dataset.obedit);if(tb){tb.click();setTimeout(()=>openEdit(dk),80);return}tabName='Picking List'}openEdit(dk);return}
   if(t.dataset.obrevert){const id=t.dataset.obrevert;if(started(id))return say('Sudah ada item yang dicentang picker, penugasan tidak bisa dibatalkan.',true);if(!confirm('Batalkan semua penugasan koli dan picker untuk SOQ ini? SOQ tetap ada dan bisa diatur ulang, tugas picker dibatalkan.'))return;revertDraft(id);say('Penugasan dibatalkan. Buka Picking List untuk mengatur ulang.');return}
-  if(t.dataset.obdel&&level()!=='supervisor')return say('Hapus hanya untuk SPV.',true);
+  if(t.dataset.obdel&&!(level()==='supervisor'||window.WOSKO()||code()==='W09'))return say('Hapus hanya untuk SPV dan Koordinator.',true);
   if(t.dataset.obdel){const id=t.dataset.obdel;if(started(id))return say('Sudah dikerjakan, tidak bisa dihapus.',true);if(!confirm('Hapus SOQ ini beserta pembagian kolinya?'))return;dropTasks(id);itemsOf(id).forEach(r=>enqDel('PICK_ITEM',r.id));koliOf(id).forEach(r=>enqDel('PICK_KOLI',r.id));enqDel('PICK_DOK',id);say('SOQ dihapus.');return}
   if(t.dataset.obsug){suggest(edit.lines,edit.caps,edit.dok);autoPickers(false);return}
   if(t.dataset.obbulk){const n=num($('ob-bk').value);if(!(n>=1))return say('Isi nomor koli.',true);if(!edit.sel.size)return say('Centang item dulu.',true);edit.lines.filter(l=>edit.sel.has(l.id)).forEach(l=>{l.parts=[{koli:n,qty:l.qty}]});edit.sel.clear();draw();return}
@@ -6139,8 +6140,8 @@ init();
   h+='<div class="an-split">'+card('Kesesuaian surat jalan','',CH.hbar(rows.filter(r=>r.lines&&!isSup(r.v)).map(r=>({l:r.v,v:pct(r.ok,r.lines),t:pf(pct(r.ok,r.lines)),c:pct(r.ok,r.lines)>=90?'#1f9d6b':pct(r.ok,r.lines)>=75?'#e0a82b':'#d1362b'})),{max:100}))+'</div>';
   return h}
  // ----- Supply Toko -----
- // master toko (12 toko) dan jenis orderan. Nama outlet di data picking bisa memuat jenis orderan (KEEP, CRITICAL KEEP, TAMBAHAN, URGENT) atau angka (MAMU MAKASSAR 1): dirapikan ke toko induknya.
- const STORE_MASTER=['TIGALAPANKAOS MAKASSAR','TIGALAPANKAOS PALU','TIGALAPANKAOS MANADO','TIGALAPANKAOS SAMARINDA','MAMU MAKASSAR','MAMU BTP','MAMU PALOPO','MAMU KENDARI','TIGALAPANKAOS POLMAN','TIGALAPANKAOS BONE','MAMU GOWA','TIGALAPANKAOS TORAJA'];
+ // master toko (13 toko) dan jenis orderan. Nama outlet di data picking bisa memuat jenis orderan (KEEP, CRITICAL KEEP, TAMBAHAN, URGENT) atau angka (MAMU MAKASSAR 1): dirapikan ke toko induknya.
+ const STORE_MASTER=['TIGALAPANKAOS MAKASSAR','TIGALAPANKAOS PALU','TIGALAPANKAOS MANADO','TIGALAPANKAOS SAMARINDA','MAMU MAKASSAR','MAMU BTP','MAMU PALOPO','MAMU KENDARI','TIGALAPANKAOS POLMAN','TIGALAPANKAOS BONE','MAMU GOWA','TIGALAPANKAOS TORAJA','BAJUTA CLOTHING'];
  const normS=s=>String(s||'').toUpperCase().replace(/s+/g,' ').trim();
  const storeOf=o=>{const n=normS(o);let b='';STORE_MASTER.forEach(s=>{if((n===s||n.indexOf(s+' ')===0)&&s.length>b.length)b=s});return b||n||'?'};
  const jenisOf=o=>{const n=normS(o);if(/CRITICAL/.test(n))return 'Critical Keep';if(/KEEP/.test(n))return 'Keep';if(/TAMBAHAN/.test(n))return 'Tambahan';if(/URGENT/.test(n))return 'Urgent';return 'Reguler / SOQ'};
