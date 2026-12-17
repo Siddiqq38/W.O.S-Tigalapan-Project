@@ -2246,7 +2246,12 @@ window.addEventListener('online',function(){window.__wosForce=1;setTimeout(funct
  window.WOSPullCreds=async()=>{const r=await call({action:'list',tab:'KARYAWAN_STATUS'},true);if(r&&r.ok)credStore(r.rows||[])};
  window.WOSAccessPush=(code,off,at)=>{if(!code)return;enq('append','KARYAWAN_STATUS',{id:'AKS|'+code,kode_staf:code,nama:nm(code),status:'Akses',tgl_terakhir:'',keterangan:off?'off':'on',dicatat_oleh:sessionStorage.getItem('wos-session-code')||'',waktu:at||new Date().toISOString()})};
  window.WOSCredPush=(code,hash,at)=>{if(!code)return;enq('append','KARYAWAN_STATUS',{id:'PWD|'+code,kode_staf:code,nama:nm(code),status:'Password',tgl_terakhir:'',keterangan:hash||'',dicatat_oleh:code,waktu:at||new Date().toISOString()})};
- async function pullStatus(){if(pending('KARYAWAN_STATUS'))return;const r=await call({action:'list',tab:'KARYAWAN_STATUS'},true);if(!r.ok)return;credStore(r.rows);
+ // resign yang diminta 17 Des 2026, dicatat sekali lewat perangkat SPV; bila sesudahnya dibatalkan dari Database karyawan, tidak dicatat lagi
+ const RESIGN0={W28:'2026-11-26',W19:'2026-11-28'};
+ function resignAwal(rows){if(sessionStorage.getItem('wos-session-v1')!=='supervisor'||(window.WOSRO&&window.WOSRO())||(window.WOSGM&&window.WOSGM()))return;
+  Object.keys(RESIGN0).forEach(c=>{const x=rows.find(r=>r.id===c);if(x&&(x.status==='Resign'||String(x.waktu||'')>='2026-12-17'))return;
+   statusPush(c,{status:'Resign',last:RESIGN0[c],note:'Resign'});const n={id:c,kode_staf:c,status:'Resign',tgl_terakhir:RESIGN0[c],keterangan:'Resign',waktu:new Date().toISOString()};if(x)Object.assign(x,n);else rows.push(n)})}
+ async function pullStatus(){if(pending('KARYAWAN_STATUS'))return;const r=await call({action:'list',tab:'KARYAWAN_STATUS'},true);if(!r.ok)return;credStore(r.rows);resignAwal(r.rows);
   try{const fm={};r.rows.forEach(x=>{if(x.status==='Foto'&&x.kode_staf&&x.keterangan)fm[x.kode_staf]=x.keterangan});const cur=rj('wos-foto-profil-v1',{});if(JSON.stringify(fm)!==JSON.stringify(Object.assign({},cur,fm))||Object.keys(fm).length!==Object.keys(cur).length){raw.call(localStorage,'wos-foto-profil-v1',JSON.stringify(Object.assign({},cur,fm)));window.dispatchEvent(new Event('wos-foto'))}}catch(e){}
   const cur=rj(SK,{removed:[],out:{}}),next={removed:cur.removed||[],out:{}};r.rows.forEach(x=>{if(x.status==='Resign'&&x.kode_staf&&/^\d{4}-\d{2}-\d{2}/.test(x.tgl_terakhir||''))next.out[x.kode_staf]={at:x.waktu,last:String(x.tgl_terakhir).slice(0,10),note:x.keterangan||''}});
   const sg=o=>JSON.stringify(Object.keys(o.out).sort().map(k=>[k,o.out[k].last]));if(sg(next)===sg({out:cur.out||{}}))return;
