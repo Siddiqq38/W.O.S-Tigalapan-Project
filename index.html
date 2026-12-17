@@ -984,7 +984,7 @@ if(typeof document!=='undefined') (()=>{
  for(const code of codes){const name=String(drafts[code]?.name||'').trim();if(name&&drafts[code]?.nameEdited)staffMaster[code].name=name}
  window.getEmployeeProfile=code=>staffMaster[code]?{...eff(code),name:staffMaster[code].name,role:staffMaster[code].role,out:!!staffMaster[code].out}:null;
  const ST='wos-employee-status-v1',loadSt=()=>{try{const s=JSON.parse(localStorage.getItem(ST)||'{}')||{};return{removed:Array.isArray(s.removed)?s.removed:[],out:s.out&&typeof s.out==='object'?s.out:{}}}catch{return{removed:[],out:{}}}};
- const saveSt=s=>{try{localStorage.setItem(ST,JSON.stringify(s));return true}catch{alert('Penyimpanan browser penuh / tidak tersedia.');return false}};
+ const saveSt=s=>{try{localStorage.setItem(ST,JSON.stringify(s));return true}catch{alert('Penyimpanan browser di perangkat ini penuh, jadi perubahan belum tersimpan. Ketuk tulisan Sheets di kiri bawah untuk melihat penyebabnya, lalu coba lagi.');return false}};
  const dmy=iso=>iso?String(iso).slice(0,10).split('-').reverse().join('/'):'';
  // NIK dan Dept. pada form SPL mengikuti ID staff perusahaan dan departemen SCM bila belum diisi.
  const syncInfo=()=>{try{const inf=JSON.parse(localStorage.getItem(INFO)||'{}')||{};let ch=false;for(const c of codes){const e=eff(c);inf[c]=inf[c]||{};if(!inf[c].nik&&e.idStaff){inf[c].nik=e.idStaff;ch=true}if(!inf[c].dept){inf[c].dept=e.department;ch=true}}if(ch)localStorage.setItem(INFO,JSON.stringify(inf))}catch{}};
@@ -1965,6 +1965,31 @@ window.wosQ={compact:function(q){var at={},out=[],changed=false,i,x,id,k,p,qid;f
  // qid selalu baru: bila baris lama sedang dalam pengiriman, penghapusan antrean tidak membuang isi terbaru
  out[at[k]]=x.a==='delete'?{a:'delete',tab:x.tab,id:id,qid:qid}:{a:'append',tab:x.tab,row:p.a==='append'?Object.assign({},p.row,x.row):x.row,qid:qid}}return changed?out:q},
  backoff:function(cap){var n=0,next=0;return{wait:function(){return !window.__wosForce&&!window.__fullPull&&Date.now()<next},ok:function(){n=0;next=0},fail:function(){n++;next=Date.now()+Math.min(cap,4000*Math.pow(2,n-1))*(0.7+Math.random()*0.6)},reset:function(){next=0}}}};
+// Penyimpanan browser penuh: buang dulu salinan yang bisa dibuat ulang, lalu coba simpan lagi. Antrean kirim tidak pernah dibuang.
+(function(){var o=Storage.prototype.setItem,C=['wos-sku-cache-v1','wos-foto-local-v1','wos-moka-end-v1','wos-riwayat-sent-v1'];
+ function drop(k){try{var v=localStorage.getItem(k);if(!v)return false;
+  if(k==='wos-moka-end-v1'&&!window.__mokaSrv)return false;
+  if(k==='wos-foto-local-v1'){var l=JSON.parse(v)||{},p=JSON.parse(localStorage.getItem('wos-foto-profil-v1')||'{}')||{},n=0;Object.keys(l).forEach(function(c){if(p[c]){delete l[c];n++}});if(!n)return false;o.call(localStorage,k,JSON.stringify(l));return true}
+  localStorage.removeItem(k);return true}catch(e){return false}}
+ Storage.prototype.setItem=function(k,v){try{return o.apply(this,arguments)}catch(e){if(this!==localStorage||C.indexOf(k)>=0)throw e;
+  for(var i=0;i<C.length;i++){if(!drop(C[i]))continue;try{return o.apply(this,arguments)}catch(x){}}throw e}};
+ // antrean kirim: bila tetap tidak muat, ditahan di memori supaya tetap terkirim dan menyusut, lalu disimpan lagi begitu muat
+ var all=[];
+ window.wosQ.store=function(key,cap){var mem=null,known=null,ver=0,
+  kf=function(x){return x.qid||[x.a,x.tab||'',x.id||(x.row&&x.row.id)||x.rowId||'',x.name||''].join('|')},
+  read=function(){try{var v=JSON.parse(localStorage.getItem(key));return Array.isArray(v)?v:[]}catch(e){return[]}},
+  S={get:function(){return mem?mem.slice():read()},mem:function(){return!!mem},ver:function(){return ver},set:function(q){q=q.slice(-cap);
+   // baris yang ditambahkan tab lain selama antrean ini di memori ikut dibawa
+   if(mem)read().forEach(function(x){var k=kf(x);if(!known[k]){known[k]=1;q.push(x)}});
+   q.forEach(function(x){if(!x.qid)x.qid=Date.now().toString(36)+Math.random().toString(36).slice(2,9)});
+   try{localStorage.setItem(key,JSON.stringify(q));mem=known=null}catch(e){if(!mem){known={};read().forEach(function(x){known[kf(x)]=1})}mem=q;ver++}}};
+  all.push(S);return S};
+ window.wosQ.full=function(){return all.some(function(S){return S.mem()})};
+ window.addEventListener('beforeunload',function(e){if(window.wosQ.full()){e.preventDefault();e.returnValue=''}});
+ var LB={'wos-sync-queue-v1':'Antrean presensi dan tugas','wos-gd-queue-v1':'Antrean gudang (foto/video)','wos-riwayat-sent-v1':'Catatan riwayat PO','wos-sku-cache-v1':'Daftar nama SKU','wos-moka-end-v1':'Data Moka','wos-foto-local-v1':'Foto profil','wos-attendance-kpi-v1':'Presensi','wos-attendance-applications-demo-v1':'Pengajuan izin/cuti','wos-tasks-v1':'Tugas','wos-roles-v1':'Role harian'};
+ window.wosQ.usage=function(){var L=[],t=0;try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i),n=k.length+(localStorage.getItem(k)||'').length;t+=n;L.push([k,n])}}catch(e){}L.sort(function(a,b){return b[1]-a[1]});var f=function(n){return(n/1048576).toFixed(2)+' juta karakter'};
+  return'Penyimpanan browser terpakai '+f(t)+' (batas sekitar 5).'+L.slice(0,5).map(function(x){return'\n- '+(LB[x[0]]||x[0])+': '+f(x[1])}).join('')};
+})();
 window.addEventListener('online',function(){window.__wosForce=1;setTimeout(function(){window.__wosForce=0},3000)});
 </script>
 <script src="sheets-config.js"></script>
@@ -1978,7 +2003,7 @@ window.addEventListener('online',function(){window.__wosForce=1;setTimeout(funct
  const cfg=()=>{const o=rj(CK,null);const g=window.WOS_SHEETS||{};return{url:(o&&o.url)||g.url||DEF_URL,token:(o&&o.token)||g.token||DEF_TOKEN}};
  const on=()=>!!cfg().url;
  const raw=Storage.prototype.setItem;let merging=false,busy=false,busyAt=0,state='off',lastErr='';
- const queue=()=>rj(QK,[]),saveQ=q=>{try{raw.call(localStorage,QK,JSON.stringify(q.slice(-6000)))}catch(e){}};
+ const QS=window.wosQ.store(QK,6000),queue=()=>QS.get(),saveQ=q=>QS.set(q);
  const qBack=window.wosQ.backoff(20000),rBack=window.wosQ.backoff(180000);
  const dayWita=d=>new Date((d||new Date()).getTime()+WITA).toISOString().slice(0,10);
  let cycDays=0,wideAt=0,pulling=0,lastPullAt=0;
@@ -1988,8 +2013,8 @@ window.addEventListener('online',function(){window.__wosForce=1;setTimeout(funct
  const rid=r=>(r.code+'-'+r.day+'-'+r.action).replace(/\s+/g,'_');
  const rkey=r=>r.code+'|'+r.day+'|'+r.action;
  const chip=document.createElement('div');chip.id='st-chip';chip.style.cursor='pointer';chip.title='Ketuk untuk memeriksa koneksi';document.body.append(chip);
- chip.onclick=async()=>{chip.textContent='Memeriksa koneksi…';let t='';try{t=await window.WOSStore.test()}catch(e){t='Gagal: '+e.message}window.__fullPull=1;try{await window.WOSStore.flush();await window.WOSStore.pull()}catch(e){}window.__fullPull=0;const s=window.WOSStore.status();alert('Koneksi Google Sheets: '+t+'\nAntrean kirim: '+s.queued+(s.lastErr?'\nKesalahan terakhir: '+s.lastErr:'')+'\nBila antrean tidak berkurang, periksa sinyal internet lalu muat ulang halaman.');paint()};
- function paint(){const n=queue().length;chip.className=on()&&sessionStorage.getItem('wos-session-code')?'on':'';chip.textContent=state==='err'?'Sheets: gagal ('+n+' antri)':n?'Sheets: mengirim '+n+'…':'Sheets: tersambung'}
+ chip.onclick=async()=>{chip.textContent='Memeriksa koneksi…';let t='';try{t=await window.WOSStore.test()}catch(e){t='Gagal: '+e.message}window.__fullPull=1;try{await window.WOSStore.flush();await window.WOSStore.pull()}catch(e){}window.__fullPull=0;const s=window.WOSStore.status();alert('Koneksi Google Sheets: '+t+'\nAntrean kirim: '+s.queued+(s.lastErr?'\nKesalahan terakhir: '+s.lastErr:'')+'\n\n'+window.wosQ.usage()+'\n\nBila antrean tidak berkurang, periksa sinyal internet lalu muat ulang halaman.');paint()};
+ function paint(){const n=queue().length;chip.className=on()&&sessionStorage.getItem('wos-session-code')?'on':'';chip.textContent=window.wosQ.full()?'Penyimpanan penuh: jangan tutup halaman ('+n+' antri)':state==='err'?'Sheets: gagal ('+n+' antri)':n?'Sheets: mengirim '+n+'…':'Sheets: tersambung'}
   async function call(body,get){const c=cfg();if(get&&body.action==='list'&&window.__mc){const k=body.tab+'|'+(body.from||'')+'|'+(body.to||'');if(window.__mc[k])return{ok:true,rows:window.__mc[k]}}const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),body.action==='photo'?180000:60000);try{if(get){const r=await fetch(c.url+(c.url.includes('?')?'&':'?')+new URLSearchParams(Object.assign({token:c.token},body)),{signal:ac.signal});return await r.json()}
   const r=await fetch(c.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(Object.assign({token:c.token},body)),signal:ac.signal});return await r.json()}catch(e){if(e&&e.name==='AbortError')throw new Error('koneksi lambat, akan dicoba lagi');throw e}finally{clearTimeout(tm)}}
  async function flush(){if(!on()||(busy&&Date.now()-busyAt<90000)||!navigator.onLine||qBack.wait())return;let q=queue();if(!q.length){paint();return}busy=true;busyAt=Date.now();
@@ -2092,7 +2117,7 @@ window.addEventListener('online',function(){window.__wosForce=1;setTimeout(funct
    try{const srv=new Set(r.rows.map(x=>rkey({code:x.kode_staf,day:x.tanggal,action:x.aksi}))),me=sessionStorage.getItem('wos-session-code'),dn=dayWita(t),qq=queue();
     local.filter(l=>l&&l.code===me&&l.day===dn&&!l.sim&&!l.manual&&Date.now()-Date.parse(l.at)>120000&&!srv.has(rkey(l))&&!qq.some(x=>x.a==='append'&&x.tab==='ATTENDANCE'&&x.row&&x.row.id===rid(l))).forEach(l=>{const wt=new Date(Date.parse(l.at)+WITA);qq.push({a:'append',tab:'ATTENDANCE',row:{id:rid(l),waktu_iso:l.at,tanggal:l.day,kode_staf:l.code,nama:nm(l.code),aksi:l.action,jam_wita:isNaN(wt)?'':wt.toISOString().slice(11,16),lat:'',lng:'',akurasi_m:'',jarak_m:'',foto_id:'',simulasi:'',perangkat:'kirim ulang otomatis '+(navigator.userAgent||'').slice(0,70)}});saveQ(qq)});
     if(queue().length)flush()}catch(e){}
-   if(add){merging=true;try{raw.call(localStorage,AK,JSON.stringify(local))}finally{merging=false}window.dispatchEvent(new Event('storage'));if(window.__renderDrm)try{window.__renderDrm()}catch(e){}}
+   if(add){merging=true;try{raw.call(localStorage,AK,JSON.stringify(local))}catch(e){}finally{merging=false}window.dispatchEvent(new Event('storage'));if(window.__renderDrm)try{window.__renderDrm()}catch(e){}}
    for(const f of [epochCheck,pullPengajuan,pullMore,pullRelease,pullR5,pullStatus,pullSpl,pullCp]){try{await f()}catch(e){lastErr=String(e&&e.message||e)}}window.__mc=null;state='ok';rBack.ok()}catch(e){window.__mc=null;state='err';lastErr=String(e&&e.message||e);rBack.fail()}paint()}
  // ---- Attendance: koreksi master (hapus = tanda hapus di sheet, perangkat lain ikut menghapus)
  // SPV mengubah jam presensi (misalnya sesuai CCTV): baris yang sama diganti jamnya, foto presensi tetap
@@ -2434,7 +2459,7 @@ window.addEventListener('online',function(){window.__wosForce=1;setTimeout(funct
  let state='',err='',busy=false,busyAt=0;
  const TABKEY={UNLOADING_SESI:'sesi',UNLOADING_RESI:'resi',KOLI:'koli',MASTER_VENDOR:'vendor',MASTER_EKSPEDISI:'eks',MASTER_AREA:'area',PO_INFO:'po',MASTER_HPP:'hpp',PO_DOK:'dok',GR_ASSIGN:'gra',SJ_ITEM:'sj',HPP_ITEM:'hppi',GR_COUNT:'grc',PUTAWAY:'pa',MASTER_BIN:'bin',MASTER_MOKA:'moka',STOK_BIN:'stok',PICK_DOK:'pdok',PICK_KOLI:'pkoli',PICK_ITEM:'pitem',PICK_GR:'pgr',DATA_ENTRY:'de',LC_TASK:'lct',LC_COUNT:'lcc',ADJUSTMENT:'adj',PROJECT:'prj',PROJECT_NORM:'pnorm',PROJECT_LOG:'plog',KAS_KECIL:'kas',TRIP:'trip',TRIP_TITIK:'trpt',BBM_LOG:'bbm',ERP_INCOMING:'erpi',PO_PECAH:'pcah'};
  let D={erpi:[],pcah:[],sesi:[],resi:[],koli:[],vendor:[],eks:[],area:[],po:[],hpp:[],dok:[],gra:[],sj:[],hppi:[],grc:[],pa:[],bin:[],moka:[],stok:[],pdok:[],pkoli:[],pitem:[],pgr:[],de:[],lct:[],lcc:[],adj:[],prj:[],pnorm:[],plog:[],kas:[],trip:[],trpt:[],bbm:[]};let dv=0;
- const queue=()=>rj(QK,[]),saveQ=q=>{try{localStorage.setItem(QK,JSON.stringify(q.slice(-5000)))}catch(e){err='Penyimpanan HP penuh'}};
+ const QS=window.wosQ.gd=window.wosQ.store(QK,5000),queue=()=>QS.get(),saveQ=q=>{QS.set(q);if(QS.mem())err='Penyimpanan HP penuh'};
   const qBack=window.wosQ.backoff(30000);
  // saldo stok (besar) dipakai banyak layar: satu permintaan dibagi bersama dan disimpan 45 detik; dibatalkan saat ada mutasi stok terkirim
  const stokC={at:0,p:null,v:null};
@@ -2486,7 +2511,7 @@ window.addEventListener('online',function(){window.__wosForce=1;setTimeout(funct
  function enq(tab,row){if(window.WOSGM&&window.WOSGM()){window.WOSGMnote();return}if(window.WOSRO&&window.WOSRO()&&/^(MASTER_|PO_INFO|PO_DOK|LAYOUT)/.test(tab)){window.WOSROnote();return}const q=queue();q.push({a:'append',tab,row});saveQ(q);paintState();render();flush()}
  const shrink=(file,cb)=>{const fr=new FileReader();fr.onload=()=>{const im=new Image();im.onload=()=>{const s=Math.min(1,1280/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=Math.round(im.width*s);c.height=Math.round(im.height*s);c.getContext('2d').drawImage(im,0,0,c.width,c.height);cb(c.toDataURL('image/jpeg',.7).split(',')[1])};im.onerror=()=>cb(null);im.src=fr.result};fr.onerror=()=>cb(null);fr.readAsDataURL(file)};
  // daftar data = data server ditimpa isi antrean yang belum terkirim
- let qRaw='',qSig='',qParsed=[];const qpeek=()=>{let raw='';try{raw=localStorage.getItem(QK)||''}catch(e){}const sig=raw.length+'|'+raw.slice(-48);if(sig!==qSig){qSig=sig;try{qParsed=raw?JSON.parse(raw):[]}catch(e){qParsed=[]}}return qParsed};
+ let qRaw='',qSig='',qParsed=[];const qpeek=()=>{if(QS.mem()){const ms='mem|'+QS.ver();if(ms!==qSig){qSig=ms;qParsed=QS.get()}return qParsed}let raw='';try{raw=localStorage.getItem(QK)||''}catch(e){}const sig=raw.length+'|'+raw.slice(-48);if(sig!==qSig){qSig=sig;try{qParsed=raw?JSON.parse(raw):[]}catch(e){qParsed=[]}}return qParsed};
  const vcache={};
  const view=(tab)=>{const q=qpeek(),key=dv+'|'+qSig,c=vcache[tab];if(c&&c.key===key&&c.base===D[TABKEY[tab]])return c.out;const m=new Map();D[TABKEY[tab]].forEach(r=>m.set(r.id,r));q.forEach(x=>{if(x.tab!==tab)return;if(x.a==='append')m.set(x.row.id,Object.assign({},m.get(x.row.id)||{},x.row));else if(x.a==='delete')m.delete(x.id)});const out=[...m.values()];vcache[tab]={key,base:D[TABKEY[tab]],out};return out};
  let from=back(29),to=today(),pullErr='',lastPull=0;
@@ -2708,11 +2733,11 @@ window.addEventListener('online',function(){window.__wosForce=1;setTimeout(funct
    if(riwReady!==true){const r=await call({action:'list',tab:'RIWAYAT_PO',from:today(),to:today()},true);riwReady=!!(r&&r.ok);if(!riwReady)riwInfo='Skrip gudang belum versi terbaru (tab RIWAYAT_PO belum terbaca). Deploy versi baru lalu Ctrl+F5. Dicek '+hmNow()+'.'}
    if(!riwReady)return;
    const det=riwayatBuild();let sent={};try{sent=JSON.parse(localStorage.getItem('wos-riwayat-sent-v1')||'{}')||{}}catch(e){}
-   const sg=r=>[r.qty,r.no_resi,r.vendor,r.tgl_staging,r.tgl_counting,r.tgl_putaway,r.bin,r.operator,r.qty_sj].join('~');let n=0;
+   const sg=r=>[r.qty,r.no_resi,r.vendor,r.tgl_staging,r.tgl_counting,r.tgl_putaway,r.bin,r.operator,r.qty_sj].join('~'),hs=t=>{let a=5381,b=52711;for(let i=0;i<t.length;i++){const c=t.charCodeAt(i);a=(a*33)^c;b=(b*31)^c}return(a>>>0).toString(36)+(b>>>0).toString(36)},keepR={};let n=0,ringkas=false;Object.keys(sent).forEach(k=>{let v=String(sent[k]);if(v.includes('~')){v=hs(v);ringkas=true}keepR[k]=v});const beda=(id,raw)=>{const h=hs(raw);return keepR[id]===h?'':h};
    det.sort((a,b)=>String(a.tanggal).localeCompare(String(b.tanggal))||String(a.po).localeCompare(String(b.po)));
-   det.forEach(r=>{const s=sg(r);if(sent[r.id]!==s&&n<400){enq('RIWAYAT_PO',r);sent[r.id]=s;n++}});
-   const lim=back(55);riwayatRingkas(det).forEach(r=>{if(r.tgl_staging_awal&&r.tgl_staging_awal<lim)return;const s=Object.values(r).join('~');if(sent[r.id]!==s&&n<500){enq('RIWAYAT_PO_RINGKAS',r);sent[r.id]=s;n++}});
-   if(n)try{localStorage.setItem('wos-riwayat-sent-v1',JSON.stringify(sent))}catch(e){}
+   det.forEach(r=>{const s=beda(r.id,sg(r));if(s&&n<400){enq('RIWAYAT_PO',r);keepR[r.id]=s;n++}});
+   const lim=back(55);riwayatRingkas(det).forEach(r=>{if(r.tgl_staging_awal&&r.tgl_staging_awal<lim)return;const s=beda(r.id,Object.values(r).join('~'));if(s&&n<500){enq('RIWAYAT_PO_RINGKAS',r);keepR[r.id]=s;n++}});
+   if(n||ringkas)try{localStorage.setItem('wos-riwayat-sent-v1',JSON.stringify(keepR))}catch(e){}
    riwInfo=(n?n+' baris dikirim ke spreadsheet pada '+hmNow()+'.':'Semua riwayat sudah terkirim (dicek '+hmNow()+').')+' Total '+det.length+' baris put away terbaca dari data 60 hari.'}catch(e){riwInfo='Gagal sinkron: '+(e&&e.message||e)}}
  setInterval(riwayatSync,300000);setTimeout(riwayatSync,25000);
  async function riwayatUnduh(jenis){
@@ -3651,7 +3676,7 @@ window.addEventListener('online',function(){window.__wosForce=1;setTimeout(funct
  function countRow(po,k,r,status,actual,ket,videoBlob){
   const id=po+'|'+k+'|'+r.seq,qs=num(r.qty),qa=status==='Sesuai'?qs:num(actual),row={id,tanggal:today(),po,no_koli:String(k),seq:String(r.seq),item:r.item,qty_sj:String(qs),qty_actual:String(qa),selisih:String(qa-qs),status,keterangan:ket||'',foto_id:'',operator:code(),jam_wita:nowHM()};
   const fin=()=>{enq('GR_COUNT',row);draw()};
-  if(videoBlob)blobB64(videoBlob).then(b64=>{const q=JSON.parse(localStorage.getItem('wos-gd-queue-v1')||'[]');q.push({a:'photo',data:b64,mime:videoBlob.type||'video/webm',name:('GR_'+id).replace(/[^A-Za-z0-9]+/g,'_')+(/mp4/.test(videoBlob.type)?'.mp4':'.webm'),rowId:id,date:today(),kategori:'GR'});try{localStorage.setItem('wos-gd-queue-v1',JSON.stringify(q))}catch(e){}fin()},()=>fin());else fin()}
+  if(videoBlob)blobB64(videoBlob).then(b64=>{const q=JSON.parse(localStorage.getItem('wos-gd-queue-v1')||'[]');q.push({a:'photo',data:b64,mime:videoBlob.type||'video/webm',name:('GR_'+id).replace(/[^A-Za-z0-9]+/g,'_')+(/mp4/.test(videoBlob.type)?'.mp4':'.webm'),rowId:id,date:today(),kategori:'GR'});try{localStorage.setItem('wos-gd-queue-v1',JSON.stringify(q))}catch(e){window.wosQ.gd.set(window.wosQ.gd.get().concat(q.slice(-1)))}fin()},()=>fin());else fin()}
  function selisihModal(po,k,r){
   const m=modal('<h3>Selisih · koli '+k+'</h3><p class="sub">'+esc(r.item)+' · qty surat jalan <strong>'+esc(r.qty)+'</strong></p><label style="font-weight:600">Qty actual (hasil hitung)</label><input id="gr-qa" type="number" inputmode="numeric" min="0" style="width:100%"><label style="font-weight:600;margin-top:8px;display:block">Keterangan</label><input id="gr-kt" style="width:100%" placeholder="Contoh: kurang 20 pcs"><div id="gr-rec" style="margin-top:8px"></div><div class="ob-actions" style="margin-top:10px"><button class="button" id="gr-ok" type="button">Simpan selisih</button><button class="button secondary" id="gr-x" type="button">Batal</button></div>');
   const R=recorder(m.querySelector('#gr-rec'));m.querySelector('#gr-x').onclick=()=>{R.close();m.remove()};
@@ -4477,7 +4502,7 @@ window.addEventListener('online',function(){window.__wosForce=1;setTimeout(funct
   {const lb=[binA,r.bin].find(b=>b&&A.binLocked(String(b).toUpperCase()));if(lb){alert('Bin '+lb+' sedang dikunci untuk cycle count / stok opname. Tidak ada transaksi di bin ini sampai dibuka. Hubungi SPV atau Location Control.');return}}
   const row=Object.assign({},r,{status,bin_actual:binA,qty_actual:String(qtyA),ket_pick:ket||'',picker:code(),jam_pick:nowHM()});
   const fin=()=>{enq('PICK_ITEM',row);stokOut(r,binA,r.sku,qtyA);if(cb)cb();draw();setTimeout(refreshStok,3500)};
-  if(video)G.blobB64(video).then(b64=>{let q=[];try{q=JSON.parse(localStorage.getItem('wos-gd-queue-v1')||'[]')}catch(e){}q.push({a:'photo',data:b64,mime:video.type||'video/webm',name:('PK_'+r.id).replace(/[^A-Za-z0-9]+/g,'_')+(/mp4/.test(video.type)?'.mp4':'.webm'),rowId:r.id,date:today(),kategori:'PICK'});try{localStorage.setItem('wos-gd-queue-v1',JSON.stringify(q))}catch(e){}fin()},()=>fin());else fin()}
+  if(video)G.blobB64(video).then(b64=>{let q=[];try{q=JSON.parse(localStorage.getItem('wos-gd-queue-v1')||'[]')}catch(e){}q.push({a:'photo',data:b64,mime:video.type||'video/webm',name:('PK_'+r.id).replace(/[^A-Za-z0-9]+/g,'_')+(/mp4/.test(video.type)?'.mp4':'.webm'),rowId:r.id,date:today(),kategori:'PICK'});try{localStorage.setItem('wos-gd-queue-v1',JSON.stringify(q))}catch(e){window.wosQ.gd.set(window.wosQ.gd.get().concat(q.slice(-1)))}fin()},()=>fin());else fin()}
  // toleransi pembulatan: kaos polos 1 bal (20 pendek / 15 panjang); MAMU, MYNO, dan item support tidak punya kelipatan bal sehingga 10% dari permintaan (minimal 1 pcs)
  const noBal=item=>/\b(MAMU|MYNO)\b/i.test(item||'')||isSup(item);
  const tolOf=r=>noBal(r.item)?Math.max(1,Math.ceil(num(r.qty)*0.1)):(isPjg(r.item)?15:20);
@@ -4822,7 +4847,7 @@ window.addEventListener('online',function(){window.__wosForce=1;setTimeout(funct
  function grSave(k,l,status,qty,itemGr,ket,video){
   const d=dokOf(k.dok),row={id:l.id,tanggal:d.tanggal,dok:k.dok,outlet:d.outlet,koli:String(k.koli),item:l.item,soq:String(l.soq),qty_dc:String(l.dc),status,qty_gr:String(qty),item_gr:itemGr||l.item,ket:ket||'',oleh:code(),jam:stIso(),resolusi:'',resolusi_ket:'',resolusi_oleh:'',resolusi_jam:''};
   const fin=()=>{enq('PICK_GR',row);draw()};
-  if(video)G.blobB64(video).then(b64=>{let q=[];try{q=JSON.parse(localStorage.getItem('wos-gd-queue-v1')||'[]')}catch(e){}q.push({a:'photo',data:b64,mime:video.type||'video/webm',name:('GR_'+l.id).replace(/[^A-Za-z0-9]+/g,'_')+(/mp4/.test(video.type)?'.mp4':'.webm'),rowId:l.id,date:today(),kategori:'GROUTLET'});try{localStorage.setItem('wos-gd-queue-v1',JSON.stringify(q))}catch(e){}fin()},()=>fin());else fin()}
+  if(video)G.blobB64(video).then(b64=>{let q=[];try{q=JSON.parse(localStorage.getItem('wos-gd-queue-v1')||'[]')}catch(e){}q.push({a:'photo',data:b64,mime:video.type||'video/webm',name:('GR_'+l.id).replace(/[^A-Za-z0-9]+/g,'_')+(/mp4/.test(video.type)?'.mp4':'.webm'),rowId:l.id,date:today(),kategori:'GROUTLET'});try{localStorage.setItem('wos-gd-queue-v1',JSON.stringify(q))}catch(e){window.wosQ.gd.set(window.wosQ.gd.get().concat(q.slice(-1)))}fin()},()=>fin());else fin()}
  function grSalahModal(k,l){
   const m=G.modal('<h3>GR tidak sesuai</h3><p class="sub">'+esc(l.item)+' · actual order <strong>'+l.dc+'</strong></p><label style="font-weight:600">Jenis kesalahan</label><select id="gr2-j" style="width:100%"><option>Qty tidak sesuai</option><option>Item salah</option></select><div id="gr2-i" style="display:none"><label style="font-weight:600;margin-top:8px;display:block">Item yang sebenarnya diterima</label><input id="gr2-it" style="width:100%" placeholder="Nama item yang datang"></div><label style="font-weight:600;margin-top:8px;display:block">Qty actual yang diterima</label><input id="gr2-q" type="number" inputmode="numeric" min="0" style="width:100%"><label style="font-weight:600;margin-top:8px;display:block">Keterangan</label><input id="gr2-k" style="width:100%"><div id="gr2-rec" style="margin-top:8px"></div><div class="ob-actions" style="margin-top:10px"><button class="button" id="gr2-ok" type="button">Simpan</button><button class="button secondary" id="gr2-x" type="button">Batal</button></div>');
   const R=G.recorder(m.querySelector('#gr2-rec'));m.querySelector('#gr2-j').onchange=e=>{m.querySelector('#gr2-i').style.display=e.target.value==='Item salah'?'block':'none'};
@@ -8483,7 +8508,7 @@ window.WOSMon=(function(){
   row.push(cell);if(row.some(x=>x.trim()))out.push(row);return out.filter(r=>!/^sep=/i.test(String(r[0]||'')))}
  // ---- data
  async function loadStok(force){if(st.busy||(!force&&st.stok&&Date.now()-st.stokAt<60000))return;st.busy=true;try{const r=await call({action:'stok'},true);if(r&&r.ok){st.stok=r.rows||[];st.stokAt=Date.now()}else{st.msg='Stok WOS belum bisa dimuat: '+((r&&r.error)||'');st.bad=true}}catch(e){st.msg='Stok WOS belum bisa dimuat: '+(e&&e.message||e);st.bad=true}st.busy=false;draw()}
- async function loadSrv(){try{const r=await call({action:'list',tab:'MOKA_ENDING'},true);if(r&&r.ok){const rows={};let meta=null;(r.rows||[]).forEach(x=>{if(x.id==='__META')meta={file:x.file,tgl:x.tanggal,oleh:x.oleh,waktu:x.waktu};else rows[x.id]={item:x.item,kat:x.kategori,end:N(x.ending)}});st.srv={ok:true,rows,meta}}else st.srv={ok:false}}catch(e){st.srv={ok:false}}draw()}
+ async function loadSrv(){try{const r=await call({action:'list',tab:'MOKA_ENDING'},true);if(r&&r.ok){const rows={};let meta=null;(r.rows||[]).forEach(x=>{if(x.id==='__META')meta={file:x.file,tgl:x.tanggal,oleh:x.oleh,waktu:x.waktu};else rows[x.id]={item:x.item,kat:x.kategori,end:N(x.ending)}});st.srv={ok:true,rows,meta};if(Object.keys(rows).length)window.__mokaSrv=1}else st.srv={ok:false}}catch(e){st.srv={ok:false}}draw()}
  const mokaData=()=>{if(st.srv&&st.srv.ok&&Object.keys(st.srv.rows).length)return{rows:st.srv.rows,meta:st.srv.meta,from:'server'};if(st.moka)return{rows:st.moka.rows,meta:st.moka.meta,from:'perangkat'};return null};
  function compare(){const M=mokaData();if(!M||!st.stok)return null;const W=new Map();st.stok.forEach(r=>{const n=norm(r.item||r.sku);if(!n)return;const k=U(n),o=W.get(k)||W.set(k,{item:n,q:0}).get(k);o.q+=N(r.saldo)});
   const keys=new Set([...W.keys(),...Object.keys(M.rows)]),L=[];
