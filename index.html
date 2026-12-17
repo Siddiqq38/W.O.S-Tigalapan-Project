@@ -7657,17 +7657,67 @@ window.addEventListener('online',function(){window.__wosForce=1;setTimeout(funct
 })();
 </script>
 <script>
-// PERFORMANCE TIM: kehadiran + produktivitas (task) + compliance, potong periode 23 s/d 22. Rumus mengikuti rekap bulanan yang sudah dipakai:
-//   Produktivitas % = 40% x (hadir / hari kerja) + 60% x (task selesai / task ditugaskan)
-//   Compliance %    = 100 - poin pelanggaran / (2 x hari hadir) x 100
-//   Skor akhir      = 70% Produktivitas + 30% Compliance. Peringkat: skor akhir, lalu jumlah task selesai.
+// PERFORMANCE TIM: skor akhir = kehadiran (40%) + productivity (60%), potong periode 23 s/d 22.
+//   Kehadiran    = (hari hadir - setengah hari per keterlambatan) / hari kerja orang itu
+//   Productivity = jumlah kerja semua jenis dibanding target sehari (JOB), dikalikan kualitas (koreksi checker, salah kirim, komplain, SOP)
 // Tab Tahunan: peringkat bulanan Jan-Des (riwayat Jan-Okt 2026 dari rekap lama; bulan berikutnya dihitung otomatis dari data WOS).
 (()=>{
  const A=window.WOSGudang&&window.WOSGudang.api,V3=window.WOSV3;if(!A||!V3||!V3.mkPage)return;
  const {esc,call,today}=A;
- const WA=40,WP=60,WPROD=0.7,WCOMP=0.3;
- // bobot skor akhir (dapat diatur SPV): kehadiran, task, kecepatan, akurasi, compliance. Bobot tersimpan di perangkat.
- const KW_D={on:true,att:20,task:20,spd:20,akur:20,comp:20},kw5=()=>{try{const o=JSON.parse(localStorage.getItem('wos-kpi-w5-v1')||'null');if(o&&typeof o==='object')return Object.assign({},KW_D,o)}catch(e){}return Object.assign({},KW_D)};
+// bobot skor akhir (dapat diatur SPV, tersimpan di perangkat). late = potongan satu hari terlambat, q = potongan kualitas per 1 kesalahan dalam 100 baris
+ const KWD={att:40,prod:60},kw=()=>{let o={};try{o=JSON.parse(localStorage.getItem('wos-kpi-w6-v1')||'{}')||{}}catch(e){}return Object.assign({},KWD,o,{late:.5,q:10})};
+ const GOLIVE='2026-10-23',LATE=490;
+ // target kerja penuh satu hari per jenis pekerjaan
+ const JOB={count:{t:120,n:'Counting',u:'baris'},put:{t:120,n:'Put away',u:'baris'},pick:{t:260,n:'Picking',u:'baris'},check:{t:600,n:'Verifikasi (checker)',u:'baris'},pack:{t:40,n:'Packing',u:'koli'},tfs:{t:550,n:'TFS ke Moka',u:'baris'},load:{t:100,n:'Loading',u:'koli'},unl:{t:200,n:'Unloading',u:'koli'},soq:{t:100,n:'Unggah SOQ',u:'item'},assign:{t:60,n:'Pembagian GR',u:'koli'},de:{t:150,n:'Data entry',u:'baris'},lc:{t:190,n:'Cycle count',u:'baris'},adj:{t:20,n:'Adjustment',u:'baris'},trip:{t:9,n:'Titik antar/jemput',u:'titik'}};
+ function scoreCore(D,p,S,W,now){
+  const num=v=>Number(v)||0,wd=s=>{const x=Date.parse(s);return isFinite(x)?new Date(x+288e5).toISOString().slice(0,10):''},hm=s=>{const x=Date.parse(s);return isFinite(x)?new Date(x+288e5).toISOString().slice(11,16):''},mn=t=>{const m=/^(\d{1,2})[:.](\d{2})/.exec(t||'');return m?+m[1]*60+ +m[2]:-1};
+  const f=p.from<GOLIVE?GOLIVE:p.from,t=p.to>now?now:p.to,inR=d=>d>=f&&d<=t,day=r=>String(r.tanggal||'').slice(0,10),P={};
+  Object.keys(S).forEach(c=>{const x=S[c];if(x.role==='Supervisor'||x.mgr)return;if(x.out&&!(x.lastDay&&x.lastDay>=f))return;P[c]={code:c,name:x.name,role:x.role,last:x.lastDay||'',in:{},before:false,off:new Set(),lateOk:new Set(),vol:{},perDay:{},roles:{},err:0,miss:0,comp:[],info:{}}});
+  // kehadiran: jam masuk paling awal per hari
+  const hadir={};D.ATTENDANCE.forEach(r=>{if(r.aksi!=='Attendance in'||r.simulasi==='hapus')return;const d=day(r),o=P[r.kode_staf];if(d<f){if(o&&d>=GOLIVE)o.before=true;return}if(!inR(d))return;(hadir[d]=hadir[d]||new Set()).add(r.kode_staf);if(!o)return;const j=mn(r.jam_wita);if(!(d in o.in)||(j>=0&&j<o.in[d]))o.in[d]=j});
+  // hari kerja tim: Senin-Sabtu yang benar-benar ada tim masuk (hari libur tidak terhitung)
+  const wdays=Object.keys(hadir).filter(d=>hadir[d].size>=3&&new Date(d+'T00:00:00Z').getUTCDay()!==0).sort();
+  const byName={};Object.values(P).forEach(o=>{byName[String(o.name).trim().toUpperCase()]=o});
+  D.PENGAJUAN.forEach(r=>{if(r.status!=='Disetujui')return;const o=byName[String(r.nama||'').trim().toUpperCase()]||P[r.kode_staf];if(!o)return;const a=String(r.tanggal_mulai||'').slice(0,10)||wd(r.waktu),b=String(r.tanggal_selesai||'').slice(0,10)||a;if(!/^\d{4}-/.test(a))return;wdays.forEach(d=>{if(d>=a&&d<=b)(/terlambat/i.test(r.jenis)?o.lateOk:o.off).add(d)})});
+  const seen=new Set();D.COMPLIANCE_EVENT.forEach(r=>{if(seen.has(r.id))return;seen.add(r.id);const d=day(r),o=P[r.kode_staf];if(!o||!inR(d))return;if(/^ABS:/.test(r.id)){if(/Sakit|Cuti|Change Off|Libur|Izin/.test(r.jenis))o.off.add(d);return}
+   if(r.status!=='valid')return;let j={};try{j=JSON.parse(r.json||'{}')}catch(e){}const ty=String(r.jenis||j.type||'');if(/5R|DRM/.test(ty)){o.info[/DRM/.test(ty)?'DRM':'5R']=(o.info[/DRM/.test(ty)?'DRM':'5R']||0)+1;return}if(/^Alpha|^Mangkir/.test(ty))return;o.comp.push({day:d,type:ty,detail:j.detail||''})});
+  // jumlah kerja: dijumlahkan per orang per hari dari catatan setiap proses
+  const add=(c,k,n,d)=>{const o=P[c];if(!o||!n||!inR(d))return;o.vol[k]=(o.vol[k]||0)+n;const q=o.perDay[d]||(o.perDay[d]={});q[k]=(q[k]||0)+n};
+  D.GR_COUNT.forEach(r=>{if(String(r.seq||'').charAt(0)!=='R')add(r.operator,'count',1,day(r))});D.PUTAWAY.forEach(r=>add(r.operator,'put',1,day(r)));
+  const K=D.PICK_KOLI.filter(k=>k.status!=='Batal'),per={},ln={},bad={},dok={};D.PICK_DOK.forEach(x=>{dok[x.id]=x;add(x.diunggah_oleh,'soq',num(x.jumlah_item),wd(x.waktu)||day(x))});K.forEach(k=>{per[k.dok]=(per[k.dok]||0)+1});
+  D.PICK_ITEM.forEach(r=>{if(r.kategori==='OTHER'||r.status==='Draft')return;const k=r.dok+'|'+num(r.koli);ln[k]=(ln[k]||0)+1;if(/Salah|Dikoreksi|Miss/.test(r.vp||''))bad[k]=(bad[k]||0)+1});
+  // baris item koli: dari PICK_ITEM; bila sudah tidak terbaca dari server, dibagi rata dari jumlah item SOQ
+  const lines=k=>ln[k.dok+'|'+num(k.koli)]||(dok[k.dok]?num(dok[k.dok].jumlah_item)/Math.max(1,per[k.dok]):0),pl={},vl={},km={};
+  // driver yang bertugas pada jam itu dihitung bersama (satu perjalanan, satu orang yang mencatat)
+  const drv={};D.ROLE_HARIAN.forEach(r=>{const d=day(r),o=P[r.kode_staf];if(!inR(d))return;if(o)(o.roles[d]=o.roles[d]||new Set()).add(r.role_id);if(r.role_id==='driver')(drv[d]=drv[d]||[]).push(r)});
+  const crew=(iso,by)=>{const d=wd(iso),h=hm(iso),s=new Set((drv[d]||[]).filter(r=>(!r.jam_mulai||r.jam_mulai<=h)&&(!r.jam_selesai||h<r.jam_selesai)).map(r=>r.kode_staf));if(by)s.add(by);return s};
+  K.forEach(k=>{const n=lines(k);km[k.dok+'|'+num(k.koli)]=k;
+   if(k.picker&&k.selesai){const d=wd(k.selesai);add(k.picker,'pick',n,d);if(inR(d)&&P[k.picker]){pl[k.picker]=(pl[k.picker]||0)+n;P[k.picker].err+=bad[k.dok+'|'+num(k.koli)]||0}}
+   if(k.vp_oleh&&k.vp_selesai){const d=wd(k.vp_selesai);add(k.vp_oleh,'check',n,d);if(inR(d))vl[k.vp_oleh]=(vl[k.vp_oleh]||0)+n}
+   add(k.tfs_oleh,'tfs',n,wd(k.tfs_waktu));add(k.pack_oleh,'pack',1,wd(k.pack_waktu));
+   if(k.load_oleh&&k.load_waktu)crew(k.load_waktu,k.load_oleh).forEach(c=>add(c,'load',1,wd(k.load_waktu)))});
+  D.KOLI.forEach(k=>{if(k.status==='Diterima'||k.status==='Bermasalah')add(k.pic_kode,'unl',1,day(k))});
+  D.LC_COUNT.forEach(r=>add(r.oleh,'lc',1,day(r)));D.ADJUSTMENT.forEach(r=>{if(r.sumber!=='CC')add(r.diminta_oleh,'adj',1,day(r))});
+  D.DATA_ENTRY.forEach(r=>{if(!/^DE[KPN]\|/.test(r.id))add(r.oleh,'de',1,day(r))});D.GR_ASSIGN.forEach(r=>add(r.ditugaskan_oleh,'assign',1,day(r)));
+  const tr={};D.TRIP.forEach(r=>{tr[r.id]=r});D.TRIP_TITIK.forEach(r=>{const x=tr[r.trip];if(!x)return;new Set((drv[day(r)]||[]).map(q=>q.kode_staf).concat(x.driver)).forEach(c=>add(c,'trip',1,day(r)))});
+  // salah kirim yang ditemukan toko: tanggung jawab picker dan checker koli itu
+  const sg=new Set();D.PICK_GR.forEach(g=>{if(g.status!=='Salah'||sg.has(g.id)||!inR(day(g)))return;sg.add(g.id);const k=km[g.dok+'|'+num(g.koli)];if(!k)return;new Set([k.picker,k.vp_oleh].filter(Boolean)).forEach(c=>{const o=P[c];if(o){o.miss++;o.comp.push({day:day(g),type:'Salah kirim (temuan toko)',detail:(g.outlet||'')+' · '+(g.item||'')+' · koli '+g.koli,toko:true})}})});
+  // pekerjaan yang memang belum tercatat jumlahnya di WOS: hari itu tidak dinilai, bukan dianggap nol
+  const NOREC=new Set(['loc','other','defect','driver']);
+  const need=Math.min(5,Math.ceil(wdays.length/4)),rows=Object.values(P).filter(o=>Object.keys(o.in).length||(o.before&&!(o.last&&o.last<=f))).map(o=>{
+   const ds=Object.keys(o.in).sort(),st=o.before?f:(ds[0]||f),hk=wdays.filter(d=>d>=st&&(!o.last||d<=o.last)&&(o.in[d]!=null||!(o.off.has(d)||d===now)));
+   o.att=ds.length;o.hk=Math.max(hk.length,ds.length);o.late=ds.filter(d=>o.in[d]>LATE&&!o.lateOk.has(d)).length;o.absen=o.hk-o.att;o.cuti=wdays.filter(d=>o.off.has(d)&&o.in[d]==null&&d>=st&&(!o.last||d<=o.last)).length;
+   o.sAtt=o.hk?100*(o.att-o.late*W.late)/o.hk:null;
+   let sum=0,n=0;o.nodata=0;ds.forEach(d=>{const q=o.perDay[d]||{};let l=0;Object.keys(q).forEach(k=>{l+=q[k]/JOB[k].t});const R=o.roles[d]?[...o.roles[d]]:[];if(!l&&(!R.length||R.some(r=>NOREC.has(r)))){o.nodata++;return}sum+=l;n++});
+   o.days=n;o.out=n?100*sum/n:null;
+   const L=(pl[o.code]||0)+(vl[o.code]||0);o.lines=L;o.sop=o.comp.filter(x=>!x.toko).length;
+   o.q=Math.max(0,100-(L?W.q*100*(o.err+3*o.miss)/Math.max(L,500):0)-5*o.sop);
+   // sesuai target harian = 85; di atas target naik sampai 100 pada 150%
+   o.vol100=o.out==null?null:o.out<=100?.85*o.out:Math.min(100,85+.3*(o.out-100));o.prod=o.vol100==null?null:o.vol100*o.q/100;
+   const parts=[[W.att,o.sAtt],[W.prod,o.prod]].filter(x=>x[1]!=null&&x[0]>0),sw=parts.reduce((a,x)=>a+x[0],0);o.few=o.att<need||o.prod==null;o.final=!o.few&&sw?parts.reduce((a,x)=>a+x[0]*x[1],0)/sw:null;
+   return o});
+  const r2=o=>Math.round(o.final*100),rk=rows.filter(o=>o.final!=null).sort((a,b)=>r2(b)-r2(a)||(b.out||0)-(a.out||0));rk.forEach((o,i)=>{o.rank=i+1});
+  rows.sort((a,b)=>(a.rank||999)-(b.rank||999)||a.name.localeCompare(b.name));return{rows,hk:wdays.length,f,t}}
  const MON=['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
  const pad=n=>String(n).padStart(2,'0');
  const fm=n=>(Math.round(n*100)/100).toLocaleString('id-ID',{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -7684,61 +7734,39 @@ window.addEventListener('online',function(){window.__wosForce=1;setTimeout(funct
  const profOf=c=>{try{return window.getEmployeeProfile(c)||{}}catch(e){return{}}};
  const cfg=()=>{try{return window.WOSStore.config()}catch(e){return null}};
  async function opsList(tab,from,to){const c=cfg();if(!c||!c.url)throw new Error('alamat skrip Google belum diatur');const r=await fetch(c.url+'?'+new URLSearchParams({token:c.token,action:'list',tab,from,to}));const j=await r.json();if(!j.ok)throw new Error(tab+': '+(j.error||'gagal'));return j.rows||[]}
- // data awal: peringkat bulanan Jan-Okt 2026 dari rekap lama (kosong = belum bergabung / keluar)
- const SEED={W04:[3,2,1,2,2,1,3,2,6,4],W07:[1,3,3,15,7,9,9,1,13,4],W19:[6,5,7,3,1,5,5,5,6,11],W21:[16,8,10,12,13,4,14,12,14,14],W09:[4,1,4,14,12,7,6,7,1,2],W14:[5,9,6,5,4,14,12,4,12,1],W24:[12,13,5,4,11,8,4,11,8,4],W17:[17,15,14,1,14,11,10,15,5,4],W08:[13,17,15,9,6,12,13,16,15,10],W33:[14,7,12,8,8,10,7,9,16,null],W28:[2,6,2,11,5,13,1,8,3,13],W29:[21,10,9,6,null,null,15,10,11,3],W34:[null,null,19,10,10,15,2,6,9,8],W03:[10,11,17,13,3,3,8,14,3,9],W35:[null,null,null,null,null,null,17,13,10,15],W36:[null,null,null,null,null,null,16,3,2,11]};
- const SEED_UNTIL=9; // indeks bulan terakhir pada data awal (Okt)
- const st={tab:'Periode',per:perFor(today()),hk:{},cache:{},busy:false,err:'',sel:'',yr:2026,yrd:{},yrBusy:false};
- try{st.hk=JSON.parse(localStorage.getItem('wos-perf-hk')||'{}')||{}}catch(e){}
+ // data awal: peringkat bulanan Jan-Okt 2026 dari rekap lama; Nov dihitung 17 Des 2026 dari catatan kerja WOS lalu dikunci, karena baris lama tidak lagi terbaca dari server (kosong = belum bergabung / keluar)
+ const SEED={W04:[3,2,1,2,2,1,3,2,6,4,3],W07:[1,3,3,15,7,9,9,1,13,4,8],W19:[6,5,7,3,1,5,5,5,6,11,11],W21:[16,8,10,12,13,4,14,12,14,14,13],W09:[4,1,4,14,12,7,6,7,1,2,2],W14:[5,9,6,5,4,14,12,4,12,1,1],W24:[12,13,5,4,11,8,4,11,8,4,6],W17:[17,15,14,1,14,11,10,15,5,4,5],W08:[13,17,15,9,6,12,13,16,15,10,14],W33:[14,7,12,8,8,10,7,9,16,null,null],W28:[2,6,2,11,5,13,1,8,3,13,15],W29:[21,10,9,6,null,null,15,10,11,3,4],W34:[null,null,19,10,10,15,2,6,9,8,7],W03:[10,11,17,13,3,3,8,14,3,9,10],W35:[null,null,null,null,null,null,17,13,10,15,null],W36:[null,null,null,null,null,null,16,3,2,11,12],W37:[null,null,null,null,null,null,null,null,null,null,9]},SEED_S={W14:98.33,W09:95.42,W04:94.11,W29:90.3,W17:89.65,W24:88.5,W34:88.38,W07:88.06,W37:87.52,W03:84.87,W19:81.08,W36:80.57,W21:79.21,W08:72.52,W28:70.97};
+ const SEED_UNTIL=10; // indeks bulan terakhir pada data awal (Nov)
+ const st={tab:'Periode',per:perFor(today()),cache:{},busy:false,err:'',sel:'',yr:2026,yrd:{},yrBusy:false};
  const keyOf=p=>p.from+'|'+p.to;
- const hkOf=p=>Number(st.hk[keyOf(p)])||workdays(p.from,p.to);
+const OPS=['ATTENDANCE','COMPLIANCE_EVENT','ROLE_HARIAN'],GDG=[['PICK_KOLI','PICK_DOK','KOLI','LC_COUNT','ADJUSTMENT','DATA_ENTRY','GR_ASSIGN','TRIP','TRIP_TITIK'],['GR_COUNT','PUTAWAY'],['PICK_ITEM'],['PICK_GR']];
  async function loadRaw(p){
-  const k=keyOf(p);if(st.cache[k]&&Date.now()-st.cache[k].at<120000)return st.cache[k];
-  const to2=(()=>{const x=new Date(p.to+'T00:00:00Z');x.setUTCDate(x.getUTCDate()+1);return x.toISOString().slice(0,10)})();
-  const [att,task,ev]=await Promise.all([opsList('ATTENDANCE',p.from,p.to),opsList('TASK',p.from,p.to),opsList('COMPLIANCE_EVENT',p.from,p.to)]);
-  let kol=[],gr=[],unl=[];
-  try{const r=await call({action:'multi',q:'PICK_KOLI:'+p.from+':'+to2+',PICK_GR:'+p.from+':'+to2+',KOLI:'+p.from+':'+to2},true);if(r.ok){kol=r.data['PICK_KOLI|'+p.from+'|'+to2]||[];gr=r.data['PICK_GR|'+p.from+'|'+to2]||[];unl=r.data['KOLI|'+p.from+'|'+to2]||[]}}catch(e){}
-  return st.cache[k]={at:Date.now(),att,task,ev,kol,gr,unl}}
- function compute(raw,p){
-  const hk=hkOf(p),S=smaster(),rows=[],by={};
-  Object.entries(S).forEach(([c,x])=>{if(x.out||x.role==='Supervisor')return;by[c]=rows[rows.push({code:c,name:x.name,pos:(profOf(c).role||x.role||'')+'',days:new Set(),assign:0,done:0,kinds:{},pts:0,viol:[]})-1]});
-  raw.att.forEach(r=>{if(r.aksi!=='Attendance in'||r.simulasi==='hapus')return;const o=by[r.kode_staf];if(o&&r.tanggal>=p.from&&r.tanggal<=p.to)o.days.add(r.tanggal)});
-  const seenT=new Set();
-  raw.task.forEach(r=>{if(!r||seenT.has(r.id))return;seenT.add(r.id);const o=by[r.tujuan];if(!o||r.status==='batal')return;let kind='lain';try{kind=(JSON.parse(r.judul||'{}').kind)||'lain'}catch(e){}const k=o.kinds[kind]||(o.kinds[kind]={a:0,d:0});k.a++;o.assign++;if(r.status==='selesai'){k.d++;o.done++}});
-  // pekerjaan yang tercatat otomatis oleh sistem dihitung sebagai ditugaskan dan selesai: packing/staging, loading, antar dan terima di outlet, unloading di DC
-  const auto=(c,kind)=>{const o=by[c];if(!o)return;const kk=o.kinds[kind]||(o.kinds[kind]={a:0,d:0});kk.a++;kk.d++;o.assign++;o.done++};
-  raw.kol.forEach(k=>{if(!k||k.status==='Batal')return;if(k.pack_oleh)auto(k.pack_oleh,'packing');if(k.load_oleh&&['Dimuat','Shipping','Diterima','Diterima-Masalah','GR Selesai'].includes(k.status))wosDrvCrew(k.load_waktu,k.load_oleh).forEach(c=>auto(c,'loading'));if(k.rcv_oleh)wosDrvCrew(k.rcv_waktu,k.rcv_oleh).forEach(c=>auto(c,'antar outlet'))});
-  (raw.unl||[]).forEach(k=>{if(k&&k.pic_kode&&(k.status==='Diterima'||k.status==='Bermasalah'))auto(k.pic_kode,'unloading')});
-  const seenE=new Set();
-  raw.ev.forEach(r=>{if(!r||seenE.has(r.id))return;seenE.add(r.id);const o=by[r.kode_staf];if(!o||r.status==='batal'||!o.days.has(r.tanggal))return;let j={};try{j=JSON.parse(r.json||'{}')}catch(e){}const type=r.jenis||j.type||'Temuan',w=type==='DRM'?0.5:1;o.pts+=w;o.viol.push({day:r.tanggal,type,detail:j.detail||'',w})});
-  const kmap={};raw.kol.forEach(k=>{kmap[k.id]=k});const seenG=new Set();
-  raw.gr.forEach(g=>{if(!g||g.status!=='Salah'||seenG.has(g.id))return;seenG.add(g.id);const k=kmap[g.dok+'|K'+g.koli];if(!k)return;[...new Set([k.picker,k.vp_oleh,k.pack_oleh].filter(Boolean))].forEach(c=>{const o=by[c];if(!o||!o.days.size)return;o.pts+=1;o.viol.push({day:g.tanggal,type:'Miss-picking di toko',detail:(g.outlet||'')+' · '+(g.item||'')+' (koli '+g.koli+')',w:1})})});
-  rows.forEach(o=>{o.att=o.days.size;const ratio=o.assign?o.done/o.assign:1;o.prod=WA*o.att/hk+WP*ratio;o.comp=o.att?Math.max(0,100*(1-o.pts/(2*o.att))):null;o.final=o.att?WPROD*o.prod+WCOMP*(o.comp==null?100:o.comp):null;
-   o.spd=null;o.akur=null;const KW=kw5();
-   if(KW.on&&o.att&&window.WOSKin){let K=null;try{K=window.WOSKin(o.code,p.from,p.to)}catch(e){}if(K){o.spd=K.spd;o.akur=K.akur}
-    const parts=[[KW.att,Math.min(100,100*o.att/hk)],[KW.task,100*ratio],[KW.spd,o.spd],[KW.akur,o.akur],[KW.comp,o.comp==null?100:o.comp]].filter(x=>x[1]!=null&&x[0]>0),sw=parts.reduce((a,x)=>a+x[0],0);
-    o.final=sw?parts.reduce((a,x)=>a+x[0]*Math.min(100,x[1]),0)/sw:null}});
-  const rk=rows.filter(o=>o.att>0).sort((a,b)=>(Math.round(b.final*100)-Math.round(a.final*100))||b.done-a.done);
-  rk.forEach((o,i)=>{o.rank=i&&Math.round(o.final*100)===Math.round(rk[i-1].final*100)&&o.done===rk[i-1].done?rk[i-1].rank:i+1});
-  rows.sort((a,b)=>(a.rank||999)-(b.rank||999)||a.name.localeCompare(b.name));
-  return{rows,hk}}
+  const k=keyOf(p);if(st.cache[k]&&Date.now()-st.cache[k].at<600000)return st.cache[k];
+  const sh=(d,n)=>{const x=new Date(d+'T00:00:00Z');x.setUTCDate(x.getUTCDate()+n);return x.toISOString().slice(0,10)},f=p.from<GOLIVE?GOLIVE:p.from,f2=sh(f,-14),t=p.to,t2=sh(t,1),raw={at:0};
+  const put=(r,l)=>{if(!r||!r.ok)throw new Error((r&&r.error)||'server tidak menjawab');Object.keys(r.data||{}).forEach(x=>{raw[x.split('|')[0]]=r.data[x]||[]});l.forEach(x=>{raw[x]=raw[x]||[]})};
+  const c=cfg();if(!c||!c.url)throw new Error('alamat skrip Google belum diatur');
+  // presensi dibaca sedikit lebih awal supaya karyawan baru bisa dibedakan dari yang tidak hadir; gudang juga, karena tanggal dokumen bisa mendahului tanggal kerjanya
+  const ops=async()=>{const r=await fetch(c.url+'?'+new URLSearchParams({token:c.token,action:'multi',q:OPS.map(x=>x+':'+(f<=GOLIVE?GOLIVE:sh(f,-40))+':'+t).join(',')+',PENGAJUAN::'}));put(await r.json(),OPS.concat('PENGAJUAN'))};
+  const gd=async l=>put(await call({action:'multi',q:l.map(x=>x+':'+f2+':'+t2).join(',')},true),l);
+  await Promise.all([ops()].concat(GDG.map(gd)));raw.at=Date.now();return st.cache[k]=raw}
+ function compute(raw,p){const r=scoreCore(raw,p,smaster(),kw(),today());r.rows.forEach(o=>{const n={};Object.values(o.roles).forEach(x=>x.forEach(i=>{n[i]=(n[i]||0)+1}));const top=Object.keys(n).sort((a,b)=>n[b]-n[a])[0];o.pos=(top&&ROLE_N[top])||profOf(o.code).role||o.role||''});
+  // rentang panjang: server hanya memberi baris terakhir, jadi pekerjaan awal rentang bisa tidak terbaca
+  const first=(raw.GR_COUNT||[]).map(x=>String(x.tanggal).slice(0,10)).sort()[0],lim=x=>(raw[x]||[]).length>=11500;r.cutAt=lim('GR_COUNT')||lim('PUTAWAY')?first:'';return r}
+ const ROLE_N={'opr-in':'Operator inbound','adm-in':'Admin inbound','adm-out':'Admin outbound',picker:'Picker',checker:'Checker',packer:'Packer',loc:'Location Control',driver:'Driver',defect:'Defect',other:'Lainnya'};
  async function loadPer(s){
   st.busy=true;st.err='';draw(s);
   try{await loadRaw(st.per)}catch(e){st.err=String(e&&e.message||e)}
   st.busy=false;draw(s)}
  async function loadYear(s){
   st.yrBusy=true;st.err='';draw(s);
-  try{const t=today();for(let m=SEED_UNTIL+1;m<12;m++){const p=perOf(st.yr,m);if(p.from>t)break;const raw=await loadRaw(p),res=compute(raw,p);st.yrd[m]={};res.rows.forEach(o=>{if(o.rank)st.yrd[m][o.code]={r:o.rank,s:o.final}})}}
+  try{const t=today();for(let m=SEED_UNTIL+1;m<12;m++){const p=perOf(st.yr,m);if(p.from>t)break;const raw=await loadRaw(p),res=compute(raw,p);st.yrd[m]={};res.rows.forEach(o=>{if(o.rank)st.yrd[m][o.code]={r:o.rank,s:o.final}});draw(s)}}
   catch(e){st.err=String(e&&e.message||e)}
   st.yrBusy=false;draw(s)}
- const kindLbl={picking:'Picking',gr:'Good Receipt',de:'Data Entry',lc:'Location Control',verifikasi:'Verifikasi',lain:'Lainnya'};
+const box=x=>'<div class="card" style="margin:0 0 10px;padding:12px 14px">'+x+'</div>',n1=v=>(Math.round(v*10)/10).toLocaleString('id-ID');
  function kwBox(){
-  const w=kw5(),spv=sessionStorage.getItem('wos-session-v1')==='supervisor',lab=[['att','Kehadiran'],['task','Task selesai'],['spd','Kecepatan kerja'],['akur','Akurasi kerja'],['comp','Compliance']];
-  let h='<div class="card" style="margin:0 0 10px;padding:12px 14px"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center"><b>Bobot indikator skor akhir</b>'+(spv?'<label class="sub" style="margin:0"><input type="checkbox" data-kw5on="1"'+(w.on?' checked':'')+'> Pakai kecepatan dan akurasi (bila mati: 70% produktivitas + 30% compliance)</label>':'')+'</div>';
-  if(w.on){const tot=lab.reduce((a,x)=>a+(Number(w[x[0]])||0),0);
-   h+='<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">'+lab.map(x=>'<label class="sub">'+x[1]+' (%)<input type="number" min="0" max="100" data-kw5="'+x[0]+'" value="'+w[x[0]]+'"'+(spv?'':' disabled')+' style="width:84px;display:block"></label>').join('')+'<span class="sub" style="align-self:end">Total bobot '+tot+'%'+(tot!==100?' (dinormalkan otomatis)':'')+'</span></div>'+
-   '<p class="sub" style="margin:8px 0 0">Skor akhir = rata-rata berbobot lima indikator. <b>Kehadiran</b> = hadir ÷ hari kerja. <b>Task</b> = selesai ÷ ditugaskan. <b>Kecepatan</b> = target norm ÷ waktu kerja (maks 100) untuk counting (19 dtk/baris), picking (120 dtk/baris), put away (45 dtk/baris, sementara). <b>Akurasi</b> = picking: skor dari tingkat temuan (koreksi verifikasi dan miss-picking): 100 bila temuan ≤ 1% baris, turun linear ke 0 bila ≥ 5%; counting: persentase baris sesuai surat jalan (indikatif). <b>Compliance</b> = 100 − poin pelanggaran ÷ (2 × hari hadir). Indikator yang tidak punya data (misalnya driver tidak counting) dikeluarkan dan bobotnya dibagi ke indikator lain. Bobot tersimpan di perangkat ini.</p>'}
-  else h+='<p class="sub" style="margin:8px 0 0">Skor akhir = 70% Produktivitas + 30% Compliance (rumus lama).</p>';
-  return h+'</div>'}
+  const w=kw(),spv=lv()==='supervisor';
+  return box('<b>Cara menghitung skor</b><div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">'+[['att','Kehadiran'],['prod','Productivity']].map(x=>'<label class="sub">'+x[1]+' (%)<input type="number" min="0" max="100" data-kw6="'+x[0]+'" value="'+w[x[0]]+'"'+(spv?'':' disabled')+' style="width:84px;display:block"></label>').join('')+'</div>'+
+   '<ul class="sub" style="margin:8px 0 0 18px"><li><b>Kehadiran</b> = hari hadir ÷ hari kerjanya. Satu hari terlambat (lewat 08.10) dihitung setengah. Cuti, sakit, dan Change Off yang disetujui tidak mengurangi nilai.</li><li><b>Jumlah kerja</b> = semua pekerjaan yang tercatat dibanding target sehari untuk pekerjaan itu. Berlaku untuk picker, inbound, admin, checker, packer, driver, dan Location Control.</li><li><b>Kualitas</b> = 100 dikurangi kesalahan: koreksi checker, salah kirim yang ditemukan toko (bobot 3 kali), komplain, dan pelanggaran SOP.</li><li><b>Productivity</b> = jumlah kerja × kualitas. Tepat sesuai target bernilai 85, di atas target naik sampai 100.</li><li>5R dan DRM ditampilkan di Detail, tidak masuk skor.</li></ul><details class="sub" style="margin-top:6px"><summary style="cursor:pointer">Target sehari per pekerjaan</summary>'+Object.values(JOB).map(j=>esc(j.n)+' '+j.t+' '+j.u).join(' · ')+'. Diambil dari hasil kerja harian tim 23 Oktober sampai 17 Desember 2026. Bila sehari mengerjakan beberapa jenis, semuanya dijumlahkan.</details>')}
  function kinDetailHtml(o){
   let K=null;try{K=window.WOSKin&&window.WOSKin(o.code,st.per.from,st.per.to)}catch(e){}
   if(!K||(!K.cnt&&!K.pick&&!K.pa))return '<div style="flex:1;min-width:240px"><b>Kecepatan dan akurasi</b><p class="sub" style="margin:4px 0 0">Tidak ada pekerjaan counting, put away, atau picking pada periode ini.</p></div>';
@@ -7749,24 +7777,27 @@ window.addEventListener('online',function(){window.__wosForce=1;setTimeout(funct
    (K.pa?'<li>Put away: '+K.pa.koli+' koli, '+K.pa.rows+' baris · efisiensi <b>'+pc(K.pa.eff)+'</b> (norm sementara)</li>':'')+'</ul></div>'}
  function vPeriode(){
   const k=keyOf(st.per),raw=st.cache[k];let h='';
-  h+='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:10px"><button class="button secondary" data-pf="prev" type="button">&larr;</button><b>'+esc(dl(st.per.from))+' – '+esc(dl(st.per.to))+'</b><button class="button secondary" data-pf="next" type="button">&rarr;</button><button class="button secondary" data-pf="now" type="button">Periode ini</button><label class="sub">Dari<input type="date" data-pff="from" value="'+esc(st.per.from)+'" style="display:block"></label><label class="sub">Sampai<input type="date" data-pff="to" value="'+esc(st.per.to)+'" style="display:block"></label><label class="sub">Hari kerja<input type="number" min="1" max="31" data-pfhk="1" value="'+hkOf(st.per)+'" style="display:block;width:80px"></label><button class="button secondary" data-pf="reload" type="button">Muat ulang</button>'+(raw?'<button class="button secondary" data-pf="csv" type="button">&#11015; Unduh CSV</button>':'')+'</div>';
+  h+='<div class="card" style="padding:12px 14px;display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:10px"><button class="button secondary" data-pf="prev" type="button">&larr;</button><b>'+esc(dl(st.per.from))+' – '+esc(dl(st.per.to))+'</b><button class="button secondary" data-pf="next" type="button">&rarr;</button><button class="button secondary" data-pf="now" type="button">Periode ini</button><label class="sub">Dari<input type="date" data-pff="from" value="'+esc(st.per.from)+'" style="display:block"></label><label class="sub">Sampai<input type="date" data-pff="to" value="'+esc(st.per.to)+'" style="display:block"></label><button class="button secondary" data-pf="reload" type="button">Muat ulang</button>'+(raw?'<button class="button secondary" data-pf="csv" type="button">&#11015; Unduh CSV</button>':'')+'</div>';
   h+=kwBox();
-  if(!raw)return h+'<p class="sub">'+(st.busy?'Memuat data…':'Belum ada data.')+'</p>';
+  if(!raw)return h+box('<p class="sub" style="margin:0">'+(st.busy?'Memuat data, sekitar setengah menit…':'Belum ada data.')+'</p>');
   const res=compute(raw,st.per);
-  h+='<div class="an-wrap"><table class="an-t"><thead><tr><th>Rank</th><th>Nama</th><th>Posisi</th><th style="text-align:right">Hadir / HK</th><th style="text-align:right">Assignment</th><th style="text-align:right">Selesai</th><th style="text-align:right">Productivity %</th><th style="text-align:right">Kecepatan %</th><th style="text-align:right">Akurasi %</th><th style="text-align:right">Compliance %</th><th style="text-align:right">Skor akhir</th><th></th></tr></thead><tbody>'+res.rows.map(o=>{
+  if(res.cutAt)h+=box('<p class="sub" style="margin:0;color:#b3261e">Rentang ini terlalu panjang: catatan inbound yang terbaca baru mulai '+esc(dl(res.cutAt))+'. Pakai satu periode supaya lengkap.</p>');
+  if(st.per.from<GOLIVE)h+=box('<p class="sub" style="margin:0">Dihitung mulai '+esc(dl(GOLIVE))+', hari pertama presensi dan pekerjaan dicatat di WOS.</p>');
+  const R='<th style="text-align:right">',td=x=>'<td style="text-align:right">'+x+'</td>',pc=v=>v==null?'-':fm(v)+'%';
+  h+='<div class="an-wrap"><table class="an-t"><thead><tr><th>Rank</th><th>Nama</th><th>Posisi</th>'+['Hadir / HK','Terlambat','Kehadiran %','Jumlah kerja %','Kualitas %','Productivity %','Skor akhir'].map(x=>R+x+'</th>').join('')+'<th></th></tr></thead><tbody>'+res.rows.map(o=>{
    const med=o.rank===1?'&#129351; ':o.rank===2?'&#129352; ':o.rank===3?'&#129353; ':'';
-   let r='<tr'+(o.att?'':' style="opacity:.55"')+'><td><b>'+(o.rank?med+o.rank:'-')+'</b></td><td>'+esc(o.name)+' <span class="sub">'+esc(o.code)+'</span></td><td>'+esc(o.pos)+'</td><td style="text-align:right">'+o.att+' / '+res.hk+'</td><td style="text-align:right">'+o.assign+'</td><td style="text-align:right">'+o.done+'</td><td style="text-align:right">'+(o.att?fm(o.prod)+'%':'-')+'</td><td style="text-align:right">'+(o.spd==null?'-':fm(o.spd)+'%')+'</td><td style="text-align:right">'+(o.akur==null?'-':fm(o.akur)+'%')+'</td><td style="text-align:right">'+(o.comp==null?'-':fm(o.comp)+'%')+'</td><td style="text-align:right"><b>'+(o.final==null?'-':fm(o.final))+'</b></td><td><button class="button secondary" data-pf="sel" data-c="'+esc(o.code)+'" type="button" style="padding:3px 10px">'+(st.sel===o.code?'Tutup':'Detail')+'</button></td></tr>';
-   if(st.sel===o.code){const ks=Object.entries(o.kinds);r+='<tr><td colspan="12" style="background:#f6f9fc"><div style="display:flex;gap:24px;flex-wrap:wrap"><div><b>Task per jenis</b>'+(ks.length?'<ul style="margin:4px 0 0 18px">'+ks.map(([k,v])=>'<li>'+esc(kindLbl[k]||k)+': '+v.d+' selesai dari '+v.a+'</li>').join('')+'</ul>':'<p class="sub" style="margin:4px 0 0">Tidak ada task pada periode ini.</p>')+'</div><div style="flex:1;min-width:260px"><b>Pelanggaran compliance ('+fm(o.pts).replace(',00','')+' poin)</b>'+(o.viol.length?'<ul style="margin:4px 0 0 18px">'+o.viol.sort((a,b)=>String(a.day).localeCompare(b.day)).map(v=>'<li>'+esc(dl(v.day))+' · '+esc(v.type)+' ('+v.w+')'+(v.detail?' — '+esc(v.detail):'')+'</li>').join('')+'</ul>':'<p class="sub" style="margin:4px 0 0">Tidak ada pelanggaran.</p>')+'</div>'+kinDetailHtml(o)+'</div></td></tr>'}
-   return r}).join('')+'</tbody></table></div><p class="sub" style="margin:8px 0 0">Task dihitung dari daftar Task masing-masing orang; jenis pekerjaan yang belum dibuatkan task otomatis (mis. packing, loading, pengantaran) belum ikut dalam angka Assignment.</p>';
+   let r='<tr'+(o.rank?'':' style="opacity:.6"')+'><td><b>'+(o.rank?med+o.rank:'-')+'</b></td><td>'+esc(o.name)+' <span class="sub">'+esc(o.code)+'</span>'+(o.last?' <span class="tag red">Resign</span>':'')+'</td><td>'+esc(o.pos)+'</td>'+td(o.att+' / '+o.hk)+td(o.late)+td(pc(o.sAtt))+td(pc(o.out))+td(o.lines||o.sop?pc(o.q):o.out==null?'-':pc(o.q))+td(pc(o.prod))+td('<b>'+(o.final==null?'<span class="sub">data belum cukup</span>':fm(o.final))+'</b>')+'<td><button class="button secondary" data-pf="sel" data-c="'+esc(o.code)+'" type="button" style="padding:3px 10px">'+(st.sel===o.code?'Tutup':'Detail')+'</button></td></tr>';
+   if(st.sel===o.code)r+='<tr><td colspan="11" style="background:#f6f9fc;text-align:left"><div style="display:flex;gap:24px;flex-wrap:wrap"><div><b>Kehadiran</b><ul style="margin:4px 0 0 18px"><li>Hadir '+o.att+' dari '+o.hk+' hari kerja</li><li>Terlambat '+o.late+' hari</li><li>Tidak hadir tanpa izin '+o.absen+' hari</li><li>Cuti, sakit, atau Change Off '+o.cuti+' hari</li><li>5R '+(o.info['5R']||0)+' kali, DRM '+(o.info.DRM||0)+' kali (tidak masuk skor)</li></ul></div><div><b>Pekerjaan tercatat</b><ul style="margin:4px 0 0 18px">'+(Object.keys(o.vol).sort((a,b)=>o.vol[b]/JOB[b].t-o.vol[a]/JOB[a].t).map(k=>'<li>'+esc(JOB[k].n)+': '+Math.round(o.vol[k]).toLocaleString('id-ID')+' '+JOB[k].u+' (setara '+n1(o.vol[k]/JOB[k].t)+' hari)</li>').join('')||'<li>Belum ada</li>')+'</ul>'+(o.nodata?'<p class="sub" style="margin:4px 0 0">'+o.nodata+' hari tanpa catatan jumlah kerja, tidak dinilai.</p>':'')+'</div><div style="flex:1;min-width:260px"><b>Kesalahan dan komplain</b><ul style="margin:4px 0 0 18px">'+(o.err?'<li>'+o.err+' baris dikoreksi checker dari '+Math.round(o.lines).toLocaleString('id-ID')+' baris</li>':'')+o.comp.sort((a,b)=>String(a.day).localeCompare(b.day)).map(v=>'<li>'+esc(dl(v.day))+' · '+esc(v.type)+(v.detail?' — '+esc(v.detail):'')+'</li>').join('')+(o.err||o.comp.length?'':'<li>Tidak ada</li>')+'</ul></div>'+kinDetailHtml(o)+'</div></td></tr>';
+   return r}).join('')+'</tbody></table></div>'+box('<p class="sub" style="margin:0">Peringkat diberikan bila ada cukup hari hadir dan pekerjaan yang tercatat pada periode ini. Pekerjaan yang belum dicatat jumlahnya di WOS, misalnya merapikan lokasi dan barang defect, tidak dianggap nol: hari itu dikeluarkan dari hitungan.</p>');
   return h}
  function vTahun(){
   const S=smaster(),codes=Object.keys(SEED).filter(c=>S[c]&&!S[c].out);
   Object.keys(S).forEach(c=>{if(!S[c].out&&S[c].role!=='Supervisor'&&!codes.includes(c)&&Object.values(st.yrd).some(m=>m[c]))codes.push(c)});
-  const cell=(c,m)=>{if(m<=SEED_UNTIL){const v=(SEED[c]||[])[m];return v==null?null:{r:v}}const d=st.yrd[m]&&st.yrd[m][c];return d?{r:d.r,s:d.s}:null};
+  const cell=(c,m)=>{if(m<=SEED_UNTIL){const v=(SEED[c]||[])[m];return v==null?null:{r:v,s:m===10?SEED_S[c]:null}}const d=st.yrd[m]&&st.yrd[m][c];return d?{r:d.r,s:d.s}:null};
   const rows=codes.map(c=>{const v=Array.from({length:12},(_,m)=>cell(c,m)),rs=v.filter(Boolean).map(x=>x.r);return{c,name:S[c].name,pos:(profOf(c).role||S[c].role||''),v,best:rs.length?Math.min(...rs):null,low:rs.length?Math.max(...rs):null,avg:rs.length?Math.floor(rs.reduce((a,b)=>a+b,0)/rs.length):null}});
   rows.sort((a,b)=>(a.avg==null)-(b.avg==null)||a.avg-b.avg||a.name.localeCompare(b.name));
   const col=r=>r==null?'':r<=3?'background:#d7f0dd':r>=14?'background:#fbdcd8':'';
-  return '<p class="sub" style="margin:0 0 8px">Peringkat bulanan tiap anggota tim (angka kecil = lebih baik). Periode potong 23–22; kolom Okt = 23 Sep – 22 Okt. Jan–Okt 2026 dari rekap lama; bulan berikutnya dihitung otomatis dari data WOS (kehadiran, task, compliance). Anggota yang sudah keluar tidak ditampilkan.</p>'+(st.yrBusy?'<p class="sub">Menghitung bulan berjalan…</p>':'')+
+  return box('<p class="sub" style="margin:0">Peringkat bulanan tiap anggota tim (angka kecil = lebih baik). Periode potong 23–22, jadi kolom Nov = 23 Okt – 22 Nov. Jan–Okt 2026 dari rekap lama. Nov dan seterusnya dari kehadiran dan productivity di WOS; Nov sudah dikunci, bulan berjalan masih berubah. Anggota yang sudah keluar tidak ditampilkan, tetapi nomor peringkatnya tetap terpakai pada bulan ia masih bekerja.</p>'+(st.yrBusy?'<p class="sub" style="margin:6px 0 0">Menghitung bulan berjalan, sekitar setengah menit…</p>':''))+
    '<div class="an-wrap"><table class="an-t"><thead><tr><th>Nama</th><th>Posisi</th>'+MON.map(m=>'<th style="text-align:center">'+m+'</th>').join('')+'<th style="text-align:center">Best</th><th style="text-align:center">Lowest</th><th style="text-align:center">AVG</th></tr></thead><tbody>'+rows.map(o=>'<tr><td><b>'+esc(o.name)+'</b></td><td>'+esc(o.pos)+'</td>'+o.v.map(x=>'<td style="text-align:center;'+(x?col(x.r):'')+'" title="'+(x&&x.s!=null?'Skor '+fm(x.s):'')+'">'+(x?x.r:'')+'</td>').join('')+'<td style="text-align:center"><b>'+(o.best==null?'':o.best)+'</b></td><td style="text-align:center">'+(o.low==null?'':o.low)+'</td><td style="text-align:center"><b>'+(o.avg==null?'':o.avg)+'</b></td></tr>').join('')+'</tbody></table></div>'}
  function draw(s){
   const b=s.querySelector('.v3-b');if(!b)return;
@@ -7775,10 +7806,10 @@ window.addEventListener('online',function(){window.__wosForce=1;setTimeout(funct
   if(s._sig!==h){s._sig=h;const b2=s.querySelector('.v3-b');b2.style.minHeight=b2.offsetHeight+'px';b2.innerHTML=h;requestAnimationFrame(()=>{b2.style.minHeight=''})}}
  function csv(){
   const raw=st.cache[keyOf(st.per)];if(!raw)return;const res=compute(raw,st.per),q=v=>'"'+String(v==null?'':v).replace(/"/g,'""')+'"';
-  const lines=[['Rank','Kode','Nama','Posisi','Hadir','Hari kerja','Assignment','Selesai','Productivity %','Kecepatan %','Akurasi %','Compliance %','Skor akhir','Poin pelanggaran'].map(q).join(',')].concat(res.rows.map(o=>[o.rank||'',o.code,o.name,o.pos,o.att,res.hk,o.assign,o.done,o.att?fm(o.prod):'',o.spd==null?'':fm(o.spd),o.akur==null?'':fm(o.akur),o.comp==null?'':fm(o.comp),o.final==null?'':fm(o.final),o.pts].map(q).join(',')));
+  const v=x=>x==null?'':fm(x),lines=[['Rank','Kode','Nama','Posisi','Hadir','Hari kerja','Terlambat','Kehadiran %','Jumlah kerja %','Kualitas %','Productivity %','Skor akhir','Dikoreksi checker','Salah kirim (toko)','Komplain / SOP'].map(q).join(',')].concat(res.rows.map(o=>[o.rank||'',o.code,o.name,o.pos,o.att,o.hk,o.late,v(o.sAtt),v(o.out),v(o.q),v(o.prod),v(o.final),o.err,o.miss,o.sop].map(q).join(',')));
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['﻿'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'}));a.download='performance-tim-'+st.per.from+'-sd-'+st.per.to+'.csv';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},500)}
- V3.mkPage('performance','Performance','Performance Tim','Kehadiran, produktivitas, dan compliance per periode (potong 23–22)','analysis',s=>{
-  s.innerHTML='<div class="toolbar"><div><h2>Performance tim</h2><span class="sub">Kehadiran, produktivitas, dan compliance per periode (potong 23–22)</span></div></div><div class="v3-b"></div>';
+ V3.mkPage('performance','Performance','Performance Tim','Kehadiran dan productivity per periode (potong 23–22)','analysis',s=>{
+  s.innerHTML='<div class="toolbar"><div><h2>Performance tim</h2><span class="sub">Kehadiran dan productivity per periode (potong 23–22)</span></div></div><div class="v3-b"></div>';
   s.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
    if(d.pftab){st.tab=d.pftab;st.err='';draw(s);if(st.tab==='Tahunan')loadYear(s);else loadPer(s);return}
    if(d.pf==='prev'||d.pf==='next'||d.pf==='now'){st.per=d.pf==='now'?perFor(today()):shiftPer(st.per,d.pf==='next'?1:-1);st.sel='';draw(s);loadPer(s);return}
@@ -7787,8 +7818,7 @@ window.addEventListener('online',function(){window.__wosForce=1;setTimeout(funct
    if(d.pf==='csv'){csv();return}});
   s.addEventListener('change',e=>{const t=e.target,d=t.dataset;
    if(d.pff){const p=Object.assign({},st.per);p[d.pff]=t.value;if(p.from&&p.to&&p.from>p.to){const x=p.from;p.from=p.to;p.to=x}st.per=p;st.sel='';draw(s);loadPer(s)}
-   else if(d.kw5on||d.kw5){const w=kw5();if(d.kw5on)w.on=t.checked;else w[d.kw5]=Math.max(0,Math.min(100,Number(t.value)||0));try{localStorage.setItem('wos-kpi-w5-v1',JSON.stringify(w))}catch(x){}s._sig='';draw(s)}
-   else if(d.pfhk){st.hk[keyOf(st.per)]=Number(t.value)||'';try{localStorage.setItem('wos-perf-hk',JSON.stringify(st.hk))}catch(x){}s._sig='';draw(s)}});
+   else if(d.kw6){const w={att:kw().att,prod:kw().prod};w[d.kw6]=Math.max(0,Math.min(100,Number(t.value)||0));try{localStorage.setItem('wos-kpi-w6-v1',JSON.stringify(w))}catch(x){}s._sig='';draw(s)}});
   s._draw=()=>draw(s);s._show=()=>{if(st.tab==='Tahunan')loadYear(s);else loadPer(s)}});
 })();
 </script>
